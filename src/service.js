@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder } from 'discord.js';
+import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
 import { articles, db, decisions, events, evidence, issues, prefs, reports, seen, settings, watchers } from './db.js';
 import { refreshBoard } from './board.js';
 import { kindOfFile, kindOfLink, linkName } from './evidence.js';
@@ -307,7 +307,28 @@ export async function purgeEvidence(client, reportId) {
 
 const OPEN_STATUSES = ['new', 'seen', 'in_progress'];
 const talkLocks = new Map();
-const threadWarned = new Map();
+const threadWarned = new Map(); // `${guild}|${cause}` -> when that warning was last posted
+const unreachableWarned = new Set(); // closed issues' threads the bot can't reach: said once per run, not every hour
+
+/** What the bot needs in the hub channel to make a developer thread and post its intro. */
+const THREAD_CREATE_PERMS = [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.CreatePublicThreads, PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.ReadMessageHistory];
+const permWords = (names) => names.map((m) => m.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/ In /g, ' in ')).join(', '); // as Discord's settings show them
+
+/** The hub warning for a developer thread that couldn't be made (stage 'create') or archived (stage 'archive'), naming the real cause. */
+export function talkThreadWarning(issue, stage, e, hubId) {
+  const code = e?.code ?? e?.rawError?.code;
+  const retry = 'and the bot makes the missing threads by itself as soon as the permissions change (or within the hour).';
+  if (stage === 'create') {
+    if (e?.missingPerms?.length) return `⚠️ I couldn't create the developer thread for issue #${issue.id}: the bot is missing **${permWords(e.missingPerms)}** in <#${hubId}>. Grant them in the channel's settings (Edit Channel → Permissions → the bot's role), ${retry}`;
+    if (code === 50001) return `⚠️ I couldn't create the developer thread for issue #${issue.id}: Discord refused access to <#${hubId}> (Missing Access). Check the bot's role isn't denied **View Channel**, **Create Public Threads** or **Send Messages in Threads** there or on its category, ${retry}`;
+    if (code === 50013) return `⚠️ I couldn't create the developer thread for issue #${issue.id}: the bot needs **Create Public Threads** and **Send Messages in Threads** in <#${hubId}>. Grant them, ${retry}`;
+    return `⚠️ I couldn't create the developer thread for issue #${issue.id}: ${trunc(String(e?.message ?? e), 200)}. The bot tries again by itself within the hour.`;
+  }
+  const where = issue.talk_thread_id ? ` <#${issue.talk_thread_id}>` : '';
+  if (code === 50001) return `ℹ️ Issue #${issue.id} is closed, but the bot can't reach its developer thread${where} to archive it (it is in a channel the bot can no longer see, e.g. an earlier hub channel). Nothing is lost; archive or delete that thread by hand if it is still listed.`;
+  if (code === 50013) return `⚠️ Issue #${issue.id} is closed, but I couldn't archive its developer thread${where}: the bot needs **Manage Threads** in <#${hubId}>.`;
+  return `⚠️ Issue #${issue.id} is closed, but I couldn't archive its developer thread${where}: ${trunc(String(e?.message ?? e), 200)}.`;
+}
 
 /** Thread title: the status first, so the thread list reads like the board ("Seen · #10 title"). */
 export const talkName = (issue) => trunc(`${STATUSES[issue.status]?.label ?? issue.status} · #${issue.id} ${issue.title.replace(/\s+/g, ' ')}`, 100);
@@ -356,6 +377,9 @@ export async function openTalkThread(client, issue) {
   }
   if (!hubId) throw new Error('no-hub');
   const hub = await client.channels.fetch(hubId);
+  // check first, so the warning can name exactly what is missing instead of Discord's bare "Missing Access"
+  const missing = hub.permissionsFor?.(client.user)?.missing(THREAD_CREATE_PERMS) ?? [];
+  if (missing.length) throw Object.assign(new Error(`missing ${permWords(missing)}`), { missingPerms: missing });
   const thread = await hub.threads.create({
     name: talkName(fresh), type: ChannelType.PublicThread,
     autoArchiveDuration: 1440, reason: `Developer thread for issue #${fresh.id}`,
@@ -373,24 +397,36 @@ export async function openTalkThread(client, issue) {
  */
 export function syncTalkThread(client, issue) {
   const turn = (talkLocks.get(issue.id) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    let stage = 'create', fresh = issue;
     try {
-      const fresh = issues.get(issue.id);
+      fresh = issues.get(issue.id);
       if (!fresh || !settings.get(fresh.guild_id)?.board_channel_id) return;
       if (OPEN_STATUSES.includes(fresh.status)) await openTalkThread(client, fresh);
       else if (fresh.talk_thread_id && !issues.byTalkThread(fresh.talk_thread_id).some((x) => OPEN_STATUSES.includes(x.status))) {
+        stage = 'archive';
         // force: the cached copy can still say "archived" after a button press in the thread just reopened it
         const t = await client.channels.fetch(fresh.talk_thread_id, { force: true });
         await renameTalk(t, fresh);
         await t.setArchived(true, `Issue ${fresh.status}`); // always: hides it from the channel's thread list
       }
     } catch (e) {
-      console.error('Developer thread sync failed:', e.message);
-      // Say so in the hub (at most once an hour) instead of failing silently, usually a missing permission.
+      console.error(`Developer thread ${stage} failed for issue #${issue.id}:`, e.message);
+      const code = e?.code ?? e?.rawError?.code;
       const g = issue.guild_id, hub = settings.get(g)?.board_channel_id;
-      if (hub && Date.now() - (threadWarned.get(g) ?? 0) > 3600e3) {
-        threadWarned.set(g, Date.now());
-        try { await (await client.channels.fetch(hub)).send(`⚠️ I couldn't create the thread for issue #${issue.id}: ${e.message}\nCheck the bot has **Create Public Threads**, **Send Messages in Threads** and **Manage Threads** in this channel, then use **Developer → More tools… → Process previous issues into threads**.`); } catch { /* no access at all */ }
+      // a closed issue's thread that is gone or out of reach: say so once, then stop retrying it
+      const unreachable = stage === 'archive' && (code === 50001 || code === 10003);
+      if (unreachable) {
+        if (code === 10003) { issues.setTalkThread(fresh.id, null); return; } // deleted: forget it, nothing to tell anyone
+        if (unreachableWarned.has(fresh.talk_thread_id)) return;
+        unreachableWarned.add(fresh.talk_thread_id);
+      } else {
+        // the bot retries by itself, so the same cause is said at most once a day (a new cause straight away)
+        const key = `${g}|${stage}|${e?.missingPerms?.join(',') ?? code ?? e?.message}`;
+        if (Date.now() - (threadWarned.get(key) ?? 0) < 86400e3) return;
+        threadWarned.set(key, Date.now());
       }
+      // Say so in the hub instead of failing silently, naming the real cause.
+      if (hub) try { await (await client.channels.fetch(hub)).send(talkThreadWarning(fresh, stage, e, hub)); } catch { /* no access at all */ }
     }
   });
   talkLocks.set(issue.id, turn);
@@ -514,6 +550,31 @@ export async function processPrevious(client, guildId) {
     if (!cur.talk_history && await postTalkHistory(client, cur)) out.histories++;
   }
   return { ...out, ...await refreshThreads(client, guildId) };
+}
+
+const catchUps = new Map();
+/** True when some New / Seen / Being fixed issue still has no developer thread, or no history posted in it. */
+export const threadsMissing = (guildId) => issues.list(guildId).some((x) => OPEN_STATUSES.includes(x.status) && (!x.talk_thread_id || !x.talk_history));
+
+/**
+ * Process previous issues into threads by itself: if any open issue is missing its thread (or history), or with `full` (which
+ * also finds threads someone deleted), run processPrevious; otherwise, with `refresh`, just bring the existing threads up to date.
+ * One run per server at a time: a background call while one is going shares it, a `full` one waits for it and then runs, so a
+ * history is never posted twice. Never throws. Returns processPrevious / refreshThreads' result, or null when there was nothing to do.
+ */
+export function catchUpThreads(client, guildId, { refresh = false, full = false } = {}) {
+  const prev = catchUps.get(guildId);
+  if (prev && !full) return prev;
+  const run = (prev ?? Promise.resolve()).then(async () => {
+    try {
+      if (!settings.get(guildId)?.board_channel_id) return null;
+      if (full || threadsMissing(guildId)) return await processPrevious(client, guildId);
+      return refresh ? { threads: 0, histories: 0, failed: 0, ...await refreshThreads(client, guildId) } : null;
+    } catch (e) { console.error(`Could not process threads in ${guildId}: ${e.message}`); return null; }
+  });
+  catchUps.set(guildId, run);
+  run.finally(() => { if (catchUps.get(guildId) === run) catchUps.delete(guildId); });
+  return run;
 }
 
 /** Post a line in the issue's developer thread (notes, status changes, player activity). Never throws. */

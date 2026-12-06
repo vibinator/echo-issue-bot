@@ -642,6 +642,14 @@ const mk = (code, message, extra = {}) => Object.assign(new Error(message), { co
 assert.match(errorMessage(mk(50013, 'Missing Permissions')), /isn't allowed to do that in this channel.*View Channel.*Read Message History/s);
 assert.match(errorMessage(mk(50001, 'Missing Access')), /can't see that channel/);
 assert.match(errorMessage(mk(10062, 'Unknown interaction')), /expired or was already used.*Press the button/s);
+// developer thread warnings name what actually failed: creating vs archiving, and which permissions are missing
+const { talkThreadWarning } = await import('./service.js');
+const iss = { id: 13, talk_thread_id: 'T9' };
+assert.match(talkThreadWarning(iss, 'create', Object.assign(new Error('x'), { missingPerms: ['CreatePublicThreads', 'SendMessagesInThreads'] }), 'H'), /couldn't create.*#13.*missing \*\*Create Public Threads, Send Messages in Threads\*\* in <#H>/s);
+assert.match(talkThreadWarning(iss, 'create', mk(50001, 'Missing Access'), 'H'), /couldn't create.*refused access to <#H>/s);
+assert.match(talkThreadWarning(iss, 'archive', mk(50001, 'Missing Access'), 'H'), /#13 is closed.*can't reach.*<#T9>/s);
+assert.doesNotMatch(talkThreadWarning(iss, 'archive', mk(50001, 'Missing Access'), 'H'), /couldn't create/, 'an archive failure is not called a create failure');
+assert.match(talkThreadWarning(iss, 'archive', mk(50013, 'Missing Permissions'), 'H'), /Manage Threads/);
 assert.match(errorMessage(mk('EAI_AGAIN', 'getaddrinfo EAI_AGAIN discord.com')), /couldn't reach Discord.*network problem/s);
 assert.match(errorMessage(mk(50035, 'Invalid Form Body')), /too long or in the wrong format/);
 assert.match(errorMessage(mk('ENOSPC', 'no space left on device')), /out of disk space/);

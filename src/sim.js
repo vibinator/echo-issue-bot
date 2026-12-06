@@ -1,7 +1,7 @@
 // A small simulation of Discord, good enough to drive the bot's real handlers end to end without a network:
 // channels, threads, messages, DMs, and interactions that enforce Discord's own rules (answer within 3 seconds, one
 // first reply only, edit only after acknowledging). Used by e2e.js.
-import { MessageFlags } from 'discord.js';
+import { MessageFlags, PermissionFlagsBits } from 'discord.js';
 
 export const sim = { t: 0, apiCalls: 0, LATENCY: 700 }; // every Discord call costs 700 simulated ms – a slow network
 export const tick = () => { sim.t += sim.LATENCY; sim.apiCalls++; };
@@ -53,7 +53,8 @@ export class FakeChannel {
     };
   }
   async send(payload) { tick(); const m = new FakeMessage(this, payload); this.messages.map.set(m.id, m); this.sent.push(m); return m; }
-  permissionsFor() { return { missing: () => this.permissionsMissing }; }
+  // like discord.js: only the asked-for permissions that are missing, by name
+  permissionsFor() { return { missing: (asked = []) => this.permissionsMissing.filter((n) => asked.includes(PermissionFlagsBits[n])) }; }
   async delete() { tick(); sim.registry.delete(this.id); this.deleted = true; }
 }
 

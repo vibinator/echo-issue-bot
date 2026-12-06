@@ -481,6 +481,26 @@ console.log('8. developer workflow');
     db.issues.setStatus(n.issue.id, 'new', null);
     await sv.syncTalkThread(client, n.issue);
     check(!nt.archived, 'a reopened issue has its thread opened again');
+    { // a missing permission: the warning names it, is not repeated, and the thread appears by itself once it is granted
+      hubCh.permissionsMissing = ['CreatePublicThreads'];
+      const m = sv.fileReport({ guildId: 'G', userId: 'zed', threshold: 0.99, text: 'Separate thing: the scoreboard shows negative goals after overtime' });
+      const warnsBefore = hubCh.sent.length;
+      await sv.syncTalkThread(client, m.issue);
+      const warn = hubCh.sent.slice(warnsBefore).map((x) => String(x.payload?.content ?? x.payload)).join('\n');
+      check(!db.issues.get(m.issue.id).talk_thread_id && /couldn't create.*missing \*\*Create Public Threads\*\*/s.test(warn), 'a thread blocked by a missing permission is reported, naming the permission');
+      const warnsAfter = hubCh.sent.length;
+      await sv.syncTalkThread(client, m.issue);
+      check(hubCh.sent.length === warnsAfter, 'the same cause is not reported again on the next try');
+      check(sv.threadsMissing('G') && (await sv.catchUpThreads(client, 'G'))?.failed >= 1, 'the automatic catch-up still fails while the permission is missing');
+      hubCh.permissionsMissing = [];
+      const r2 = await sv.catchUpThreads(client, 'G');
+      const mt = hubCh.threadsList.find((t) => t.id === db.issues.get(m.issue.id).talk_thread_id);
+      check(r2?.threads >= 1 && mt && db.issues.get(m.issue.id).talk_history && mt.sent.some((x) => /History so far/.test(String(x.payload?.content ?? x.payload))), 'once the permission is granted the catch-up makes the missing thread and posts its history');
+      check(!sv.threadsMissing('G') && (await sv.catchUpThreads(client, 'G')) === null, 'with nothing missing the catch-up does nothing');
+      db.issues.setStatus(m.issue.id, 'fixed', 'dev', '1.0');
+      await sv.syncTalkThread(client, m.issue);
+      hubCh.sent.splice(warnsBefore, warnsAfter - warnsBefore); // the warning: later checks count what is posted in this channel
+    }
     const beforeSay = nt.sent.length;
     await sv.threadSay(client, n.issue, 'A player edited their report');
     check(nt.sent.length === beforeSay + 1, 'player activity is posted in the developer thread');

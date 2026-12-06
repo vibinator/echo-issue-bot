@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import { MAX_FILE_MB, readStored, storedSize } from './evidenceStore.js';
 import {
   attachEvidence, readScreenshots, purgeEvidence, duplicatePairs, fileReport, findFixedMatch, mergeIssues, notifyReporters, removeMessage, retireMessage,
-  eraseUser, purgeExpired, archiveFixedThreads, autoMergeDuplicates, rematchReport, splitReport, syncMessage, threadSay, openTalkThread, syncTalkThread, talkIntro, talkSay, talkReport, carryTalkOnMerge, processPrevious, refreshThreads,
+  eraseUser, purgeExpired, archiveFixedThreads, autoMergeDuplicates, rematchReport, splitReport, syncMessage, threadSay, openTalkThread, syncTalkThread, talkIntro, talkSay, talkReport, carryTalkOnMerge, processPrevious, catchUpThreads,
 } from './service.js';
 import { faqEntries, KB, suggest } from './kb.js';
 import { boardPayload, confirmMovePayload, movePayload, postBoard, sectionPayload } from './board.js';
@@ -2013,8 +2013,9 @@ async function handleInteraction(i) {
         }
         case 'dev:threadsok': { // step 2: do it
           await deferHidden(i);
-          const r = await processPrevious(client, i.guildId);
-          return i.editReply({ content: `🧵 Done: **${r.threads}** thread${r.threads === 1 ? '' : 's'} created, history posted for **${r.histories}** issue${r.histories === 1 ? '' : 's'}, **${r.refreshed}** thread message${r.refreshed === 1 ? '' : 's'} brought up to date, **${r.archived}** closed thread${r.archived === 1 ? '' : 's'} archived.${r.failed ? `\n⚠️ ${r.failed} could not get a thread – check the bot has Create Public Threads, Send Messages in Threads and Manage Threads in <#${cfgOf(i.guildId).board_channel_id}>, then press the button again.` : ''}`, embeds: [], components: [row(btn('dev:menu', 'Developer menu', '⬅️'))] });
+          // waits for a run already going in the background (startup / hourly), so a history is never posted twice
+          const r = (await catchUpThreads(client, i.guildId, { full: true })) ?? await processPrevious(client, i.guildId);
+          return i.editReply({ content: `🧵 Done: **${r.threads}** thread${r.threads === 1 ? '' : 's'} created, history posted for **${r.histories}** issue${r.histories === 1 ? '' : 's'}, **${r.refreshed}** thread message${r.refreshed === 1 ? '' : 's'} brought up to date, **${r.archived}** closed thread${r.archived === 1 ? '' : 's'} archived.${r.failed ? `\n⚠️ ${r.failed} could not get a thread – check the bot has Create Public Threads, Send Messages in Threads and Manage Threads in <#${cfgOf(i.guildId).board_channel_id}>, the bot tries again by itself as soon as the permissions change (or press the button again).` : ''}`, embeds: [], components: [row(btn('dev:menu', 'Developer menu', '⬅️'))] });
         }
         case 'dev:export': {
           const files = exportCsv(i.guildId);
@@ -2096,6 +2097,25 @@ async function handleInteraction(i) {
 client.on('interactionCreate', (i) => { handleInteraction(i).catch((err) => failInteraction(i, err)); });
 
 // discord.js turns any stray rejection from a listener into an 'error' event, which crashes Node when nobody listens.
+/** One log line for an automatic thread catch-up, only when it did something. */
+function logCatchUp(guildId, r) {
+  if (r && (r.threads || r.histories || r.failed || r.refreshed || r.archived)) console.log(`Threads in ${guildId}: ${r.threads} created, ${r.histories} histories posted, ${r.failed} failed, ${r.refreshed} refreshed, ${r.archived} archived.`);
+}
+
+// When the hub's (or its category's) permissions or a role change, threads that failed for lack of permission may now work:
+// try again a few seconds later (several changes in a row cause one run).
+const catchUpSoon = new Map();
+function retryThreadsSoon(guildId) {
+  if (!guildId || !settings.get(guildId)?.board_channel_id) return;
+  clearTimeout(catchUpSoon.get(guildId));
+  catchUpSoon.set(guildId, setTimeout(() => { catchUpSoon.delete(guildId); catchUpThreads(client, guildId).then((r) => logCatchUp(guildId, r)); }, 5_000));
+}
+client.on('channelUpdate', (_old, ch) => {
+  const hub = settings.get(ch.guildId)?.board_channel_id;
+  if (hub && (ch.id === hub || ch.id === ch.guild?.channels.cache.get(hub)?.parentId)) retryThreadsSoon(ch.guildId);
+});
+client.on('roleUpdate', (_old, role) => retryThreadsSoon(role.guild?.id));
+
 client.on('error', (err) => console.error('Discord client error:', err?.code ?? '', err?.message ?? err));
 
 client.once('clientReady', async () => {
@@ -2124,13 +2144,10 @@ client.once('clientReady', async () => {
     try { console.log(`Developer hub restored in ${cfg.guild_id}: ${await applyHub(cfg.guild_id, await client.channels.fetch(cfg.dev_channel_id))} thread(s) created.`); }
     catch (e) { console.error(`Could not restore the developer hub in ${cfg.guild_id}: ${e.message}`); }
   }
-  // Existing threads: current status + buttons in their first message, and closed issues' threads archived (hidden). In the background.
+  // Process previous issues into threads by itself: missing threads (and histories) are made, existing threads get the current
+  // status + buttons, closed issues' threads are archived (hidden). In the background.
   (async () => {
-    for (const cfg of settings.all()) {
-      if (!cfg.board_channel_id) continue;
-      try { const r = await refreshThreads(client, cfg.guild_id); if (r.refreshed || r.archived) console.log(`Threads refreshed in ${cfg.guild_id}: ${r.refreshed} updated, ${r.archived} archived.`); }
-      catch (e) { console.error(`Could not refresh threads in ${cfg.guild_id}: ${e.message}`); }
-    }
+    for (const cfg of settings.all()) logCatchUp(cfg.guild_id, await catchUpThreads(client, cfg.guild_id, { full: true }));
   })();
   // The developer hub holds only the board and the threads: remove any copy of the public panel the bot once posted there.
   for (const cfg of settings.all()) {
@@ -2152,6 +2169,7 @@ client.once('clientReady', async () => {
     runNudges(client).catch((e) => console.error('Nudge error:', e.message));
     for (const cfg of settings.all()) {
       archiveFixedThreads(client, cfg.guild_id).catch((e) => console.error('Archive error:', e.message));
+      catchUpThreads(client, cfg.guild_id).then((r) => logCatchUp(cfg.guild_id, r)); // threads that failed earlier (e.g. a permission since fixed)
       if (cfg.auto_merge) autoMergeDuplicates(client, cfg.guild_id, cfg.channel_id).catch((e) => console.error('Auto-merge error:', e.message));
       if (cfg.retention_days > 0) purgeExpired(client, cfg.guild_id, cfg.retention_days).catch((e) => console.error('Retention error:', e.message));
     }
