@@ -209,7 +209,7 @@ const syncLocks = new Map();
 async function syncMessageNow(client, issue, channelId) {
   const fresh = issues.get(issue.id); // always the latest, so a queued update sees the thread an earlier one just created
   if (!fresh) return;
-  const payload = renderIssue(fresh);
+  const payload = fresh.message_id || fresh.thread_id ? renderIssue(fresh) : null; // most issues have no card in Discord: don't draw one for nothing
 
   if (fresh.message_id && fresh.channel_id) {
     try {
@@ -283,7 +283,7 @@ export async function readScreenshots(reportId) {
   for (const r of images.slice(0, OCR_IMAGES_PER_REPORT)) {
     let text = r.ocr_text;
     if (text == null) {
-      const data = readStored(r.path);
+      const data = await readStored(r.path);
       text = data ? await readImageText(data) : '';
       if (text === null) continue; // OCR could not run: leave it unread so a later report or a fixed setup can still read it
       evidence.setOcr(r.id, text);

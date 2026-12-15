@@ -1,7 +1,9 @@
 // Private storage for files players attach to a report (screenshots, logs, video).
 // Files are saved on the server running the bot – never posted in a channel or thread – and are only handed back
 // to the person who sent them and to developers (the bot checks that every time, see index.js).
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+// Reading, writing and measuring them never blocks: on a NAS disk that can take seconds, and no click is answered meanwhile.
+import { rmSync, statSync } from 'node:fs';
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 export const EVIDENCE_DIR = process.env.EVIDENCE_DIR ?? path.join('data', 'evidence');
@@ -16,16 +18,23 @@ const BLOCKED_TYPES = /\.(exe|dll|msi|bat|cmd|com|scr|ps1|psm1|vbs|vbe|js|jse|ws
 // Attachments in interactions always come from Discord's CDN; refuse anything else.
 const DISCORD_HOST = /(^|\.)(discordapp\.com|discordapp\.net|discord\.com|discordcdn\.com)$/i;
 
-/** Bytes already stored (walks the evidence folder; evidence is small enough that this is quick). */
-export function usedBytes(dir = EVIDENCE_DIR) {
+/** Bytes already stored (walks the evidence folder). */
+export async function usedBytes(dir = EVIDENCE_DIR) {
   let total = 0;
   try {
-    for (const e of readdirSync(dir, { withFileTypes: true })) {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
       const p = path.join(dir, e.name);
-      total += e.isDirectory() ? usedBytes(p) : statSync(p).size;
+      total += e.isDirectory() ? await usedBytes(p) : (await stat(p)).size;
     }
   } catch { /* folder not created yet */ }
   return total;
+}
+// The folder is measured again at most every 10 minutes; in between, newly saved files are added to the last total.
+const MEASURE_MS = 600_000;
+const used = { bytes: 0, until: 0 };
+async function usedNow() {
+  if (Date.now() >= used.until) { used.bytes = await usedBytes(); used.until = Date.now() + MEASURE_MS; }
+  return used.bytes;
 }
 
 const safeName = (name) => String(name).replace(/[^A-Za-z0-9._-]/g, '_').slice(-80) || 'file';
@@ -36,7 +45,7 @@ export async function saveFromUrl(reportId, index, file) {
   if (url.protocol !== 'https:' || !DISCORD_HOST.test(url.hostname)) throw new Error('not a Discord attachment');
   if (BLOCKED_TYPES.test(String(file.name))) throw new Error('file type not allowed');
   if (file.size && file.size > MAX_FILE_BYTES) throw new Error('too large');
-  if (usedBytes() + (file.size || 0) > MAX_TOTAL_MB * 1024 * 1024) throw new Error('storage full');
+  if (await usedNow() + (file.size || 0) > MAX_TOTAL_MB * 1024 * 1024) throw new Error('storage full');
   // redirect: 'manual' – the host check above must not be sidestepped by a redirect to somewhere else.
   const res = await fetch(file.url, { redirect: 'manual', signal: AbortSignal.timeout(90_000) });
   if (res.status >= 300 && res.status < 400) throw new Error(`download failed (${res.status})`);
@@ -61,17 +70,18 @@ export async function saveFromUrl(reportId, index, file) {
 
   const rel = `${reportId}/${index}-${safeName(file.name)}`;
   const abs = path.join(EVIDENCE_DIR, rel);
-  mkdirSync(path.dirname(abs), { recursive: true });
-  writeFileSync(abs, data);
+  await mkdir(path.dirname(abs), { recursive: true });
+  await writeFile(abs, data);
+  used.bytes += data.length;
   return rel;
 }
 
 /** Read a stored file back (null if missing, or if the path tries to leave the evidence folder). */
-export function readStored(rel) {
+export async function readStored(rel) {
   const root = path.resolve(EVIDENCE_DIR);
   const abs = path.resolve(root, rel);
-  if (!abs.startsWith(root + path.sep) || !existsSync(abs)) return null;
-  return readFileSync(abs);
+  if (!abs.startsWith(root + path.sep)) return null;
+  try { return await readFile(abs); } catch (e) { if (e.code === 'ENOENT') return null; throw e; }
 }
 
 /** Size in bytes of a stored file, or null if it is missing (or the path tries to leave the evidence folder). */

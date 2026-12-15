@@ -6,6 +6,7 @@
 // function here quietly returns nothing and the bot keeps matching by words exactly as before.
 import os from 'node:os';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { KB } from './kb.js';
 
 const OFF = /^(off|0|false|no)$/i.test(process.env.EMBEDDINGS ?? '');
@@ -13,6 +14,7 @@ const MODEL = process.env.EMBED_MODEL || 'Xenova/all-MiniLM-L6-v2';
 const DB_PATH = process.env.DB_PATH ?? 'data/issues.db';
 const CACHE_DIR = process.env.EMBED_CACHE_DIR || (DB_PATH === ':memory:' ? path.join(os.tmpdir(), 'evr-models') : path.join(path.dirname(DB_PATH), 'models'));
 const RETRY_MS = 3_600_000; // after a failed load, try again in an hour
+const ANSWER_MS = 15_000;   // a request that takes longer than this is answered by word matching instead
 
 let embedder = null;        // (texts: string[]) => Promise<number[][]> of unit vectors
 let loading = null;
@@ -24,12 +26,38 @@ export function setEmbedder(fn) { embedder = fn; override = !!fn; loading = null
 
 export const embeddingsReady = () => !!embedder;
 
-async function load() {
-  const { pipeline, env } = await import('@huggingface/transformers');
-  env.cacheDir = CACHE_DIR;
-  env.allowLocalModels = true;
-  const pipe = await pipeline('feature-extraction', MODEL, { dtype: 'q8' });
-  embedder = async (texts) => (await pipe(texts, { pooling: MODEL.includes('bge') ? 'cls' : 'mean', normalize: true })).tolist();
+/** Start the model on its own thread (see embedWorker.js), so loading and running it never holds up answering a click. */
+function load() {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./embedWorker.js', import.meta.url), { workerData: { model: MODEL, cacheDir: CACHE_DIR } });
+    worker.unref(); // never keeps the bot from shutting down
+    const waiting = new Map(); // request id -> { resolve, reject, timer }
+    let nextId = 0;
+    const ask = (texts) => new Promise((res, rej) => {
+      const id = ++nextId;
+      const timer = setTimeout(() => { waiting.delete(id); rej(new Error('the model took too long')); }, ANSWER_MS);
+      waiting.set(id, { resolve: res, reject: rej, timer });
+      worker.postMessage({ id, texts });
+    });
+    const stop = (message) => { // the thread is gone: match by words, and start a new one in an hour
+      const e = new Error(message);
+      reject(e); // no effect once it has loaded
+      if (embedder === ask) { embedder = null; failedAt = Date.now(); console.warn(`Meaning-based matching stopped (${message}); matching by words only.`); }
+      for (const w of waiting.values()) { clearTimeout(w.timer); w.reject(e); }
+      waiting.clear();
+    };
+    worker.on('message', (m) => {
+      if (m.ready) { embedder = ask; resolve(); return; }
+      if (m.failed) { stop(m.failed); worker.terminate(); return; }
+      const w = waiting.get(m.id);
+      if (!w) return; // answered too late: already timed out
+      waiting.delete(m.id);
+      clearTimeout(w.timer);
+      if (m.error) w.reject(new Error(m.error)); else w.resolve(m.vecs);
+    });
+    worker.on('error', (e) => stop(e.message));
+    worker.on('exit', (code) => stop(`its thread ended with code ${code}`));
+  });
 }
 
 /** Start loading the model in the background (once). Resolves to true when it is ready. Never throws. */

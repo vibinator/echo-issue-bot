@@ -100,6 +100,7 @@ CREATE INDEX IF NOT EXISTS idx_reports_user ON reports(user_id);
 CREATE INDEX IF NOT EXISTS idx_watchers_user ON watchers(user_id);
 CREATE INDEX IF NOT EXISTS idx_issues_guild ON issues(guild_id, status);
 CREATE INDEX IF NOT EXISTS idx_reports_issue ON reports(issue_id);
+CREATE INDEX IF NOT EXISTS idx_reports_issue_user ON reports(issue_id, user_id);
 `);
 
 // Lightweight migrations so databases created by older versions keep working.
@@ -148,34 +149,42 @@ addColumn('issues', 'thread_archived', 'INTEGER NOT NULL DEFAULT 0'); // 1 = the
 addColumn('settings', 'threads_backfilled', 'INTEGER NOT NULL DEFAULT 0'); // 1 = the one-time "threads for existing open issues" has been run
 addColumn('settings', 'retention_days', 'INTEGER NOT NULL DEFAULT 0'); // 0 = keep closed issues until deleted by hand
 
+// Compiling SQL text costs more than running most of these small queries, so each distinct query is compiled once and reused.
+const statements = new Map();
+function stmt(text) {
+  let st = statements.get(text);
+  if (!st) statements.set(text, (st = db.prepare(text)));
+  return st;
+}
+
 const now = () => Date.now();
 const SETTING_KEYS = ['dev_channel_id', 'changelog_channel_id', 'threshold', 'stale_days', 'cooldown_sec', 'last_digest', 'reporter_role_id', 'status_role_id', 'board_channel_id', 'board_message_id', 'retention_days', 'article_role_id', 'panel_channel_id', 'panel_message_id', 'auto_merge', 'last_nudge', 'seeded_articles', 'threads_backfilled'];
 
 /** What is stored for a server – shown after /setup so you can see nothing was lost. */
 export const summary = (guild) => ({
-  issues: db.prepare('SELECT COUNT(*) AS n FROM issues WHERE guild_id = ?').get(guild).n,
-  reports: db.prepare('SELECT COUNT(*) AS n FROM reports r JOIN issues i ON i.id = r.issue_id WHERE i.guild_id = ?').get(guild).n,
-  articles: db.prepare('SELECT COUNT(*) AS n FROM articles WHERE guild_id = ?').get(guild).n,
+  issues: stmt('SELECT COUNT(*) AS n FROM issues WHERE guild_id = ?').get(guild).n,
+  reports: stmt('SELECT COUNT(*) AS n FROM reports r JOIN issues i ON i.id = r.issue_id WHERE i.guild_id = ?').get(guild).n,
+  articles: stmt('SELECT COUNT(*) AS n FROM articles WHERE guild_id = ?').get(guild).n,
 });
 
 export const settings = {
-  get: (g) => db.prepare('SELECT * FROM settings WHERE guild_id = ?').get(g),
-  all: () => db.prepare('SELECT * FROM settings').all(),
-  set: (g, channel, role) => db.prepare(
+  get: (g) => stmt('SELECT * FROM settings WHERE guild_id = ?').get(g),
+  all: () => stmt('SELECT * FROM settings').all(),
+  set: (g, channel, role) => stmt(
     `INSERT INTO settings (guild_id, channel_id, dev_role_id) VALUES (?, ?, ?)
      ON CONFLICT(guild_id) DO UPDATE SET channel_id = excluded.channel_id, dev_role_id = excluded.dev_role_id`
   ).run(g, channel, role),
   update: (g, patch) => {
     for (const [k, v] of Object.entries(patch)) {
       if (!SETTING_KEYS.includes(k)) throw new Error(`Unknown setting ${k}`);
-      db.prepare(`UPDATE settings SET ${k} = ? WHERE guild_id = ?`).run(v, g);
+      stmt(`UPDATE settings SET ${k} = ? WHERE guild_id = ?`).run(v, g);
     }
   },
 };
 
 export const issues = {
-  get: (id) => db.prepare('SELECT * FROM issues WHERE id = ?').get(id),
-  create: (guild, title, category, priority = 'normal', kind = 'bug') => Number(db.prepare(
+  get: (id) => stmt('SELECT * FROM issues WHERE id = ?').get(id),
+  create: (guild, title, category, priority = 'normal', kind = 'bug') => Number(stmt(
     'INSERT INTO issues (guild_id, title, category, priority, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
   ).run(guild, title, category, priority, kind, now(), now()).lastInsertRowid),
   /** owner: undefined = anyone, 'none' = unassigned, otherwise a user id. Sorted by priority, then affected players. */
@@ -187,154 +196,154 @@ export const issues = {
     if (category) { sql += ' AND category = ?'; args.push(category); }
     if (owner === 'none') sql += ' AND owner_id IS NULL';
     else if (owner) { sql += ' AND owner_id = ?'; args.push(owner); }
-    return db.prepare(
+    return stmt(
       `${sql} ORDER BY CASE priority WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
        reporters DESC, updated_at DESC`
     ).all(...args);
   },
   /** Issues with all report text concatenated, for similarity matching. `kind` limits it to install issues or game bugs. */
-  withText: (guild, kind = null) => db.prepare(
+  withText: (guild, kind = null) => stmt(
     `SELECT i.id, i.title || ' ' || COALESCE(GROUP_CONCAT(r.text, ' '), '') AS text
      FROM issues i LEFT JOIN reports r ON r.issue_id = i.id WHERE i.guild_id = ? AND (? IS NULL OR i.kind = ?) GROUP BY i.id`
   ).all(guild, kind, kind),
   /** Like withText, but one report's text is left out (used to re-check where that report belongs). */
-  withTextExcluding: (guild, reportId, kind = null) => db.prepare(
+  withTextExcluding: (guild, reportId, kind = null) => stmt(
     `SELECT i.id, i.title || ' ' || COALESCE(GROUP_CONCAT(r.text, ' '), '') AS text
      FROM issues i LEFT JOIN reports r ON r.issue_id = i.id AND r.id != ? WHERE i.guild_id = ? AND (? IS NULL OR i.kind = ?) GROUP BY i.id`
   ).all(reportId, guild, kind, kind),
   setStatus: (id, status, userId, fixedVersion) => {
-    db.prepare('UPDATE issues SET status = ?, handled_by = COALESCE(?, handled_by), updated_at = ?, dev_replied_at = CASE WHEN ? IS NULL THEN dev_replied_at ELSE ? END WHERE id = ?')
+    stmt('UPDATE issues SET status = ?, handled_by = COALESCE(?, handled_by), updated_at = ?, dev_replied_at = CASE WHEN ? IS NULL THEN dev_replied_at ELSE ? END WHERE id = ?')
       .run(status, userId, now(), userId, now(), id);
     if (status === 'fixed') {
-      db.prepare('UPDATE issues SET fixed_at = ?, fixed_version = COALESCE(?, fixed_version) WHERE id = ?')
+      stmt('UPDATE issues SET fixed_at = ?, fixed_version = COALESCE(?, fixed_version) WHERE id = ?')
         .run(now(), fixedVersion || null, id);
     }
   },
-  setPriority: (id, p, userId) => db.prepare('UPDATE issues SET priority = ?, handled_by = ?, updated_at = ? WHERE id = ?').run(p, userId, now(), id),
+  setPriority: (id, p, userId) => stmt('UPDATE issues SET priority = ?, handled_by = ?, updated_at = ? WHERE id = ?').run(p, userId, now(), id),
   /** Link a knowledge article to an issue (null removes the link). */
-  setArticle: (id, articleId) => db.prepare('UPDATE issues SET article_id = ?, updated_at = ? WHERE id = ?').run(articleId, now(), id),
-  setOwner: (id, owner) => db.prepare('UPDATE issues SET owner_id = ?, updated_at = ? WHERE id = ?').run(owner, now(), id),
-  setNote: (id, note, userId) => db.prepare(
+  setArticle: (id, articleId) => stmt('UPDATE issues SET article_id = ?, updated_at = ? WHERE id = ?').run(articleId, now(), id),
+  setOwner: (id, owner) => stmt('UPDATE issues SET owner_id = ?, updated_at = ? WHERE id = ?').run(owner, now(), id),
+  setNote: (id, note, userId) => stmt(
     'UPDATE issues SET dev_note = ?, handled_by = ?, updated_at = ?, dev_replied_at = CASE WHEN ? IS NULL THEN dev_replied_at ELSE ? END WHERE id = ?'
   ).run(note, userId, now(), note, now(), id),
   /** Open issues where a player wrote or edited a report after the developers' last reply (so it is waiting on them again). */
-  followUps: (guild) => db.prepare(
+  followUps: (guild) => stmt(
     `SELECT i.id FROM issues i WHERE i.guild_id = ? AND i.status IN ('seen', 'in_progress', 'cannot_reproduce') AND i.dev_replied_at IS NOT NULL
      AND (SELECT MAX(MAX(r.created_at, COALESCE(r.edited_at, 0))) FROM reports r WHERE r.issue_id = i.id) > i.dev_replied_at`
   ).all(guild).map((r) => r.id),
-  setMessage: (id, channel, message) => db.prepare('UPDATE issues SET channel_id = ?, message_id = ? WHERE id = ?').run(channel, message, id),
-  setTitle: (id, title) => db.prepare('UPDATE issues SET title = ? WHERE id = ?').run(title, id),
-  setCategory: (id, category) => db.prepare('UPDATE issues SET category = ? WHERE id = ?').run(category, id),
+  setMessage: (id, channel, message) => stmt('UPDATE issues SET channel_id = ?, message_id = ? WHERE id = ?').run(channel, message, id),
+  setTitle: (id, title) => stmt('UPDATE issues SET title = ? WHERE id = ?').run(title, id),
+  setCategory: (id, category) => stmt('UPDATE issues SET category = ? WHERE id = ?').run(category, id),
   /** Closed issues with no activity since `ts` (for the optional retention clean-up). */
-  closedBefore: (guild, ts) => db.prepare(
+  closedBefore: (guild, ts) => stmt(
     "SELECT * FROM issues WHERE guild_id = ? AND status IN ('fixed', 'wont_fix', 'cannot_reproduce') AND updated_at < ?"
   ).all(guild, ts),
   /** Fixed issues quiet since `ts` whose thread the bot has not archived yet. */
-  fixedToArchive: (guild, ts) => db.prepare("SELECT * FROM issues WHERE guild_id = ? AND status = 'fixed' AND thread_id IS NOT NULL AND thread_archived = 0 AND updated_at < ?").all(guild, ts),
-  setThreadArchived: (id, v) => db.prepare('UPDATE issues SET thread_archived = ? WHERE id = ?').run(v ? 1 : 0, id),
+  fixedToArchive: (guild, ts) => stmt("SELECT * FROM issues WHERE guild_id = ? AND status = 'fixed' AND thread_id IS NOT NULL AND thread_archived = 0 AND updated_at < ?").all(guild, ts),
+  setThreadArchived: (id, v) => stmt('UPDATE issues SET thread_archived = ? WHERE id = ?').run(v ? 1 : 0, id),
   /** All issues that share one private thread. */
-  byTalkThread: (thread) => db.prepare('SELECT * FROM issues WHERE talk_thread_id = ?').all(thread),
-  setTalkHistory: (id, v = 1) => db.prepare('UPDATE issues SET talk_history = ? WHERE id = ?').run(v ? 1 : 0, id),
-  setTalkThread: (id, thread) => db.prepare('UPDATE issues SET talk_thread_id = ? WHERE id = ?').run(thread, id),
-  setThread: (id, thread) => db.prepare('UPDATE issues SET thread_id = ? WHERE id = ?').run(thread, id),
-  touch: (id) => db.prepare('UPDATE issues SET updated_at = ? WHERE id = ?').run(now(), id),
+  byTalkThread: (thread) => stmt('SELECT * FROM issues WHERE talk_thread_id = ?').all(thread),
+  setTalkHistory: (id, v = 1) => stmt('UPDATE issues SET talk_history = ? WHERE id = ?').run(v ? 1 : 0, id),
+  setTalkThread: (id, thread) => stmt('UPDATE issues SET talk_thread_id = ? WHERE id = ?').run(thread, id),
+  setThread: (id, thread) => stmt('UPDATE issues SET thread_id = ? WHERE id = ?').run(thread, id),
+  touch: (id) => stmt('UPDATE issues SET updated_at = ? WHERE id = ?').run(now(), id),
   delete: (id) => {
-    db.prepare('DELETE FROM evidence WHERE issue_id = ?').run(id);
-    db.prepare('DELETE FROM watchers WHERE issue_id = ?').run(id);
-    db.prepare('DELETE FROM events WHERE issue_id = ?').run(id);
-    db.prepare('DELETE FROM issue_seen WHERE issue_id = ?').run(id);
-    db.prepare('DELETE FROM issues WHERE id = ?').run(id);
+    stmt('DELETE FROM evidence WHERE issue_id = ?').run(id);
+    stmt('DELETE FROM watchers WHERE issue_id = ?').run(id);
+    stmt('DELETE FROM events WHERE issue_id = ?').run(id);
+    stmt('DELETE FROM issue_seen WHERE issue_id = ?').run(id);
+    stmt('DELETE FROM issues WHERE id = ?').run(id);
   },
 };
 
 export const evidence = {
-  add: (e) => Number(db.prepare(
+  add: (e) => Number(stmt(
     `INSERT INTO evidence (issue_id, report_id, user_id, kind, name, url, path, channel_id, message_id, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(e.issue_id, e.report_id ?? null, e.user_id, e.kind, e.name, e.url ?? '', e.path ?? null, e.channel_id ?? null, e.message_id ?? null, now()).lastInsertRowid),
-  forIssue: (issueId) => db.prepare('SELECT * FROM evidence WHERE issue_id = ? ORDER BY report_id, id').all(issueId),
-  forReport: (reportId) => db.prepare('SELECT * FROM evidence WHERE report_id = ?').all(reportId),
-  setOcr: (id, text) => db.prepare('UPDATE evidence SET ocr_text = ? WHERE id = ?').run(text, id),
-  moveReport: (reportId, to) => db.prepare('UPDATE evidence SET issue_id = ? WHERE report_id = ?').run(to, reportId),
-  moveAll: (from, to) => db.prepare('UPDATE evidence SET issue_id = ? WHERE issue_id = ?').run(to, from),
-  deleteForReport: (reportId) => db.prepare('DELETE FROM evidence WHERE report_id = ?').run(reportId),
+  forIssue: (issueId) => stmt('SELECT * FROM evidence WHERE issue_id = ? ORDER BY report_id, id').all(issueId),
+  forReport: (reportId) => stmt('SELECT * FROM evidence WHERE report_id = ?').all(reportId),
+  setOcr: (id, text) => stmt('UPDATE evidence SET ocr_text = ? WHERE id = ?').run(text, id),
+  moveReport: (reportId, to) => stmt('UPDATE evidence SET issue_id = ? WHERE report_id = ?').run(to, reportId),
+  moveAll: (from, to) => stmt('UPDATE evidence SET issue_id = ? WHERE issue_id = ?').run(to, from),
+  deleteForReport: (reportId) => stmt('DELETE FROM evidence WHERE report_id = ?').run(reportId),
 };
 
 export const reports = {
-  add: (issueId, userId, text, platform, version) => Number(db.prepare(
+  add: (issueId, userId, text, platform, version) => Number(stmt(
     'INSERT INTO reports (issue_id, user_id, text, platform, version, created_at) VALUES (?, ?, ?, ?, ?, ?)'
   ).run(issueId, userId, text, platform || null, version || null, now()).lastInsertRowid),
-  get: (id) => db.prepare('SELECT * FROM reports WHERE id = ?').get(id),
-  delete: (id) => db.prepare('DELETE FROM reports WHERE id = ?').run(id),
-  update: (id, { text, platform, version }) => db.prepare(
+  get: (id) => stmt('SELECT * FROM reports WHERE id = ?').get(id),
+  delete: (id) => stmt('DELETE FROM reports WHERE id = ?').run(id),
+  update: (id, { text, platform, version }) => stmt(
     'UPDATE reports SET text = ?, platform = ?, version = ?, edited_at = ? WHERE id = ?'
   ).run(text, platform || null, version || null, now(), id),
   /** Everything a user has reported in this server, newest first. */
-  byUser: (guild, userId) => db.prepare(
+  byUser: (guild, userId) => stmt(
     `SELECT r.* FROM reports r JOIN issues i ON i.id = r.issue_id
      WHERE i.guild_id = ? AND r.user_id = ? ORDER BY r.created_at DESC`
   ).all(guild, userId),
-  deleteForIssue: (issueId) => db.prepare('DELETE FROM reports WHERE issue_id = ?').run(issueId),
+  deleteForIssue: (issueId) => stmt('DELETE FROM reports WHERE issue_id = ?').run(issueId),
   /** Keeps the row (so developers' work on the issue isn't lost) but removes everything personal. */
-  anonymize: (id) => db.prepare(
+  anonymize: (id) => stmt(
     "UPDATE reports SET user_id = '0', text = '[removed at the reporter''s request]', platform = NULL, version = NULL WHERE id = ?"
   ).run(id),
-  earliest: (issueId) => db.prepare('SELECT * FROM reports WHERE issue_id = ? ORDER BY created_at, id LIMIT 1').get(issueId),
-  latestByUser: (issueId, userId) => db.prepare(
+  earliest: (issueId) => stmt('SELECT * FROM reports WHERE issue_id = ? ORDER BY created_at, id LIMIT 1').get(issueId),
+  latestByUser: (issueId, userId) => stmt(
     'SELECT * FROM reports WHERE issue_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT 1'
   ).get(issueId, userId),
-  forIssue: (issueId) => db.prepare('SELECT * FROM reports WHERE issue_id = ? ORDER BY created_at DESC').all(issueId),
-  forGuild: (guild) => db.prepare(
+  forIssue: (issueId) => stmt('SELECT * FROM reports WHERE issue_id = ? ORDER BY created_at DESC').all(issueId),
+  forGuild: (guild) => stmt(
     'SELECT r.*, i.title AS issue_title FROM reports r JOIN issues i ON i.id = r.issue_id WHERE i.guild_id = ? ORDER BY r.id'
   ).all(guild),
-  hasUser: (issueId, userId) => !!db.prepare('SELECT 1 FROM reports WHERE issue_id = ? AND user_id = ?').get(issueId, userId),
-  lastByUser: (guild, userId) => db.prepare(
+  hasUser: (issueId, userId) => !!stmt('SELECT 1 FROM reports WHERE issue_id = ? AND user_id = ?').get(issueId, userId),
+  lastByUser: (guild, userId) => stmt(
     'SELECT MAX(r.created_at) AS t FROM reports r JOIN issues i ON i.id = r.issue_id WHERE i.guild_id = ? AND r.user_id = ?'
   ).get(guild, userId)?.t ?? null,
-  versions: (issueId) => db.prepare(
+  versions: (issueId) => stmt(
     'SELECT DISTINCT version FROM reports WHERE issue_id = ? AND version IS NOT NULL ORDER BY version'
   ).all(issueId).map((r) => r.version),
-  moveAll: (from, to) => db.prepare('UPDATE reports SET issue_id = ? WHERE issue_id = ?').run(to, from),
-  move: (reportId, to) => db.prepare('UPDATE reports SET issue_id = ? WHERE id = ?').run(to, reportId),
-  stats: (issueId) => db.prepare(
+  moveAll: (from, to) => stmt('UPDATE reports SET issue_id = ? WHERE issue_id = ?').run(to, from),
+  move: (reportId, to) => stmt('UPDATE reports SET issue_id = ? WHERE id = ?').run(to, reportId),
+  stats: (issueId) => stmt(
     'SELECT COUNT(*) AS total, COUNT(DISTINCT user_id) AS users FROM reports WHERE issue_id = ?'
   ).get(issueId),
 };
 
 export const watchers = {
-  add: (issueId, userId) => db.prepare('INSERT OR IGNORE INTO watchers (issue_id, user_id) VALUES (?, ?)').run(issueId, userId),
-  remove: (issueId, userId) => db.prepare('DELETE FROM watchers WHERE issue_id = ? AND user_id = ?').run(issueId, userId),
-  has: (issueId, userId) => !!db.prepare('SELECT 1 FROM watchers WHERE issue_id = ? AND user_id = ?').get(issueId, userId),
-  forIssue: (issueId) => db.prepare('SELECT user_id FROM watchers WHERE issue_id = ?').all(issueId).map((r) => r.user_id),
-  forUser: (guild, userId) => db.prepare(
+  add: (issueId, userId) => stmt('INSERT OR IGNORE INTO watchers (issue_id, user_id) VALUES (?, ?)').run(issueId, userId),
+  remove: (issueId, userId) => stmt('DELETE FROM watchers WHERE issue_id = ? AND user_id = ?').run(issueId, userId),
+  has: (issueId, userId) => !!stmt('SELECT 1 FROM watchers WHERE issue_id = ? AND user_id = ?').get(issueId, userId),
+  forIssue: (issueId) => stmt('SELECT user_id FROM watchers WHERE issue_id = ?').all(issueId).map((r) => r.user_id),
+  forUser: (guild, userId) => stmt(
     'SELECT i.id FROM watchers w JOIN issues i ON i.id = w.issue_id WHERE i.guild_id = ? AND w.user_id = ?'
   ).all(guild, userId).map((r) => r.id),
-  removeUser: (guild, userId) => db.prepare(
+  removeUser: (guild, userId) => stmt(
     'DELETE FROM watchers WHERE user_id = ? AND issue_id IN (SELECT id FROM issues WHERE guild_id = ?)'
   ).run(userId, guild),
   moveAll: (from, to) => {
-    db.prepare('INSERT OR IGNORE INTO watchers (issue_id, user_id) SELECT ?, user_id FROM watchers WHERE issue_id = ?').run(to, from);
-    db.prepare('DELETE FROM watchers WHERE issue_id = ?').run(from);
+    stmt('INSERT OR IGNORE INTO watchers (issue_id, user_id) SELECT ?, user_id FROM watchers WHERE issue_id = ?').run(to, from);
+    stmt('DELETE FROM watchers WHERE issue_id = ?').run(from);
   },
 };
 
 /** When each player last opened an issue in My issues, so a newer developer reply can be flagged as unread. */
 export const seen = {
-  mark: (issueId, userId) => db.prepare('INSERT OR REPLACE INTO issue_seen (issue_id, user_id, seen_at) VALUES (?, ?, ?)').run(issueId, userId, now()),
-  at: (issueId, userId) => db.prepare('SELECT seen_at FROM issue_seen WHERE issue_id = ? AND user_id = ?').get(issueId, userId)?.seen_at ?? 0,
-  removeUser: (userId) => db.prepare('DELETE FROM issue_seen WHERE user_id = ?').run(userId),
+  mark: (issueId, userId) => stmt('INSERT OR REPLACE INTO issue_seen (issue_id, user_id, seen_at) VALUES (?, ?, ?)').run(issueId, userId, now()),
+  at: (issueId, userId) => stmt('SELECT seen_at FROM issue_seen WHERE issue_id = ? AND user_id = ?').get(issueId, userId)?.seen_at ?? 0,
+  removeUser: (userId) => stmt('DELETE FROM issue_seen WHERE user_id = ?').run(userId),
   /** True when a developer replied to this issue after the player last opened it. */
   unread: (issue, userId) => !!issue.dev_replied_at && issue.dev_replied_at > seen.at(issue.id, userId),
 };
 
 /** Timeline of what happened to an issue (created, status/priority/owner changes, merges, reopenings). */
 export const events = {
-  add: (issueId, kind, actorId, detail) => db.prepare(
+  add: (issueId, kind, actorId, detail) => stmt(
     'INSERT INTO events (issue_id, kind, actor_id, detail, created_at) VALUES (?, ?, ?, ?, ?)'
   ).run(issueId, kind, actorId ?? null, detail ?? null, now()),
-  forIssue: (issueId, limit = 10) => db.prepare('SELECT * FROM events WHERE issue_id = ? ORDER BY id DESC LIMIT ?').all(issueId, limit),
-  clearActor: (userId) => db.prepare('UPDATE events SET actor_id = NULL WHERE actor_id = ?').run(userId),
-  moveAll: (from, to) => db.prepare('UPDATE events SET issue_id = ? WHERE issue_id = ?').run(to, from),
+  forIssue: (issueId, limit = 10) => stmt('SELECT * FROM events WHERE issue_id = ? ORDER BY id DESC LIMIT ?').all(issueId, limit),
+  clearActor: (userId) => stmt('UPDATE events SET actor_id = NULL WHERE actor_id = ?').run(userId),
+  moveAll: (from, to) => stmt('UPDATE events SET issue_id = ? WHERE issue_id = ?').run(to, from),
 };
 
 /**
@@ -349,7 +358,7 @@ let journalReady = false; // never overwrite the file before the first restore h
 
 function writeJournal() {
   if (!ARTICLES_FILE || !journalReady) return;
-  const rows = db.prepare('SELECT * FROM articles ORDER BY id').all().map((a) => Object.fromEntries(ARTICLE_FIELDS.map((k) => [k, a[k]])));
+  const rows = stmt('SELECT * FROM articles ORDER BY id').all().map((a) => Object.fromEntries(ARTICLE_FIELDS.map((k) => [k, a[k]])));
   const json = JSON.stringify({ saved_at: now(), articles: rows }, null, 2);
   for (const file of [ARTICLES_FILE, ARTICLES_COPY].filter(Boolean)) {
     try {
@@ -374,9 +383,9 @@ export function restoreArticles() {
 ${String(a.title).toLowerCase()}`;
         if (seen.has(key) || !a.guild_id || !a.title || !a.symptoms || !a.body) continue;
         seen.add(key);
-        const have = db.prepare('SELECT 1 FROM articles WHERE guild_id = ? AND lower(title) = lower(?)').get(a.guild_id, a.title);
+        const have = stmt('SELECT 1 FROM articles WHERE guild_id = ? AND lower(title) = lower(?)').get(a.guild_id, a.title);
         if (have) continue;
-        db.prepare(`INSERT INTO articles (guild_id, title, symptoms, phrases, body, link, enabled, draft, source_issue_id, created_by, created_at, updated_at)
+        stmt(`INSERT INTO articles (guild_id, title, symptoms, phrases, body, link, enabled, draft, source_issue_id, created_by, created_at, updated_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
           .run(a.guild_id, a.title, a.symptoms, a.phrases ?? null, a.body, a.link ?? null, a.enabled === 0 ? 0 : 1, a.draft ? 1 : 0, a.source_issue_id ?? null,
             a.created_by ?? null, a.created_at ?? now(), a.updated_at ?? now());
@@ -393,7 +402,7 @@ ${String(a.title).toLowerCase()}`;
 /** Knowledge articles written by developers; matched against new reports before an issue is filed. */
 export const articles = {
   add: (a) => {
-    const id = Number(db.prepare(
+    const id = Number(stmt(
       `INSERT INTO articles (guild_id, title, symptoms, phrases, body, link, enabled, draft, source_issue_id, created_by, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(a.guild_id, a.title, a.symptoms, a.phrases || null, a.body, a.link || null, a.draft ? 0 : 1, a.draft ? 1 : 0, a.source_issue_id ?? null,
@@ -401,13 +410,13 @@ export const articles = {
     writeJournal();
     return id;
   },
-  get: (id) => db.prepare('SELECT * FROM articles WHERE id = ?').get(id),
+  get: (id) => stmt('SELECT * FROM articles WHERE id = ?').get(id),
   /** `linked_text` on each row: titles and report text of the issues developers linked to it, so the fuzzy matcher learns how players really word the problem. */
   list: (guild, { enabledOnly = false } = {}) => {
-    const rows = db.prepare(
+    const rows = stmt(
       `SELECT * FROM articles WHERE guild_id = ? ${enabledOnly ? 'AND enabled = 1' : ''} ORDER BY title COLLATE NOCASE`
     ).all(guild);
-    const linked = db.prepare(
+    const linked = stmt(
       `SELECT i.article_id AS aid, i.title || ' ' || COALESCE(GROUP_CONCAT(substr(r.text, 1, 300), ' '), '') AS text
        FROM issues i LEFT JOIN reports r ON r.issue_id = i.id WHERE i.guild_id = ? AND i.article_id IS NOT NULL GROUP BY i.id`
     ).all(guild);
@@ -419,28 +428,28 @@ export const articles = {
     return rows;
   },
   update: (id, a) => {
-    db.prepare('UPDATE articles SET title = ?, symptoms = ?, phrases = ?, body = ?, link = ?, updated_at = ? WHERE id = ?')
+    stmt('UPDATE articles SET title = ?, symptoms = ?, phrases = ?, body = ?, link = ?, updated_at = ? WHERE id = ?')
       .run(a.title, a.symptoms, a.phrases || null, a.body, a.link || null, now(), id);
     writeJournal();
   },
   /** Turning an article on also publishes a draft (it stops being one). */
-  setEnabled: (id, enabled) => { db.prepare('UPDATE articles SET enabled = ?, draft = CASE WHEN ? = 1 THEN 0 ELSE draft END, updated_at = ? WHERE id = ?').run(enabled ? 1 : 0, enabled ? 1 : 0, now(), id); writeJournal(); },
-  drafts: (guild) => db.prepare('SELECT * FROM articles WHERE guild_id = ? AND draft = 1 ORDER BY id DESC').all(guild),
+  setEnabled: (id, enabled) => { stmt('UPDATE articles SET enabled = ?, draft = CASE WHEN ? = 1 THEN 0 ELSE draft END, updated_at = ? WHERE id = ?').run(enabled ? 1 : 0, enabled ? 1 : 0, now(), id); writeJournal(); },
+  drafts: (guild) => stmt('SELECT * FROM articles WHERE guild_id = ? AND draft = 1 ORDER BY id DESC').all(guild),
   /** The article (draft or not) that was proposed from this issue, if any, so an issue only ever gets one. */
-  forIssue: (issueId) => db.prepare('SELECT * FROM articles WHERE source_issue_id = ?').get(issueId),
-  delete: (id) => { db.prepare('UPDATE issues SET article_id = NULL WHERE article_id = ?').run(id); db.prepare('DELETE FROM articles WHERE id = ?').run(id); writeJournal(); },
+  forIssue: (issueId) => stmt('SELECT * FROM articles WHERE source_issue_id = ?').get(issueId),
+  delete: (id) => { stmt('UPDATE issues SET article_id = NULL WHERE article_id = ?').run(id); stmt('DELETE FROM articles WHERE id = ?').run(id); writeJournal(); },
 };
 restoreArticles(); // on every start: bring back anything the database lost, then begin keeping the file up to date
 
 /** Per-user choices (currently: whether the bot may DM them progress updates). */
 export const prefs = {
-  dmOff: (userId) => !!db.prepare('SELECT dm_off FROM user_prefs WHERE user_id = ?').get(userId)?.dm_off,
-  setDmOff: (userId, off) => db.prepare(
+  dmOff: (userId) => !!stmt('SELECT dm_off FROM user_prefs WHERE user_id = ?').get(userId)?.dm_off,
+  setDmOff: (userId, off) => stmt(
     'INSERT INTO user_prefs (user_id, dm_off) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET dm_off = excluded.dm_off'
   ).run(userId, off ? 1 : 0),
-  delete: (userId) => { db.prepare('DELETE FROM user_prefs WHERE user_id = ?').run(userId); db.prepare('DELETE FROM user_names WHERE user_id = ?').run(userId); },
-  name: (userId, guildId) => db.prepare('SELECT name FROM user_names WHERE guild_id = ? AND user_id = ?').get(guildId, userId)?.name ?? null,
-  setName: (userId, guildId, name) => db.prepare(
+  delete: (userId) => { stmt('DELETE FROM user_prefs WHERE user_id = ?').run(userId); stmt('DELETE FROM user_names WHERE user_id = ?').run(userId); },
+  name: (userId, guildId) => stmt('SELECT name FROM user_names WHERE guild_id = ? AND user_id = ?').get(guildId, userId)?.name ?? null,
+  setName: (userId, guildId, name) => stmt(
     'INSERT INTO user_names (guild_id, user_id, name) VALUES (?, ?, ?) ON CONFLICT(guild_id, user_id) DO UPDATE SET name = excluded.name'
   ).run(guildId, userId, name),
 };
@@ -449,16 +458,16 @@ const STAT_FIELDS = ['shown', 'helped', 'denied', 'filed'];
 export const kbStats = {
   bump: (guild, articleId, field) => {
     if (!STAT_FIELDS.includes(field)) throw new Error(`Unknown stat ${field}`);
-    db.prepare('INSERT OR IGNORE INTO kb_stats (guild_id, article_id) VALUES (?, ?)').run(guild, articleId);
-    db.prepare(`UPDATE kb_stats SET ${field} = ${field} + 1 WHERE guild_id = ? AND article_id = ?`).run(guild, articleId);
+    stmt('INSERT OR IGNORE INTO kb_stats (guild_id, article_id) VALUES (?, ?)').run(guild, articleId);
+    stmt(`UPDATE kb_stats SET ${field} = ${field} + 1 WHERE guild_id = ? AND article_id = ?`).run(guild, articleId);
   },
-  get: (guild, articleId) => db.prepare('SELECT * FROM kb_stats WHERE guild_id = ? AND article_id = ?').get(guild, articleId)
+  get: (guild, articleId) => stmt('SELECT * FROM kb_stats WHERE guild_id = ? AND article_id = ?').get(guild, articleId)
     ?? { shown: 0, helped: 0, denied: 0, filed: 0 },
-  forGuild: (guild) => db.prepare('SELECT * FROM kb_stats WHERE guild_id = ? ORDER BY shown DESC').all(guild),
+  forGuild: (guild) => stmt('SELECT * FROM kb_stats WHERE guild_id = ? ORDER BY shown DESC').all(guild),
 };
 
 const pairKey = (a, b) => (a < b ? [a, b] : [b, a]);
 export const decisions = {
-  keepSeparate: (guild, a, b) => db.prepare('INSERT OR IGNORE INTO dup_decisions (guild_id, a, b) VALUES (?, ?, ?)').run(guild, ...pairKey(a, b)),
-  has: (guild, a, b) => !!db.prepare('SELECT 1 FROM dup_decisions WHERE guild_id = ? AND a = ? AND b = ?').get(guild, ...pairKey(a, b)),
+  keepSeparate: (guild, a, b) => stmt('INSERT OR IGNORE INTO dup_decisions (guild_id, a, b) VALUES (?, ?, ?)').run(guild, ...pairKey(a, b)),
+  has: (guild, a, b) => !!stmt('SELECT 1 FROM dup_decisions WHERE guild_id = ? AND a = ? AND b = ?').get(guild, ...pairKey(a, b)),
 };

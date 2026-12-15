@@ -487,9 +487,13 @@ async function sendEvidence(i, rows, heading) {
       if (r.ocr_text) lines.push(`  🔎 _Text read from the image:_ ${trunc(r.ocr_text.replace(/\s+/g, ' '), 220)}`);
     }
   }
-  const build = (batch) => batch.flatMap((r) => { const data = readStored(r.path); return data ? [new AttachmentBuilder(data, { name: r.name })] : []; });
-  await i.editReply({ content: trunc(lines.join('\n'), 1900), allowedMentions: { parse: [] }, files: build(batches[0]) });
-  for (const batch of batches.slice(1)) await i.followUp({ files: build(batch), flags: EPH });
+  const build = async (batch) => {
+    const files = [];
+    for (const r of batch) { const data = await readStored(r.path); if (data) files.push(new AttachmentBuilder(data, { name: r.name })); }
+    return files;
+  };
+  await i.editReply({ content: trunc(lines.join('\n'), 1900), allowedMentions: { parse: [] }, files: await build(batches[0]) });
+  for (const batch of batches.slice(1)) await i.followUp({ files: await build(batch), flags: EPH });
 }
 
 /**
@@ -1124,11 +1128,31 @@ function articleStats(guildId) {
 async function failInteraction(i, err) {
   const { reason } = explainError(err);
   console.error(`Interaction ${i?.customId ?? i?.commandName ?? '?'} failed because ${reason}:`, err?.code ?? '', err?.message ?? err);
-  if (err?.code === 10062) return; // Discord has already forgotten this interaction (answered too late) – there is nothing left to reply to
+  if (err?.code === 10062) { // Discord has already forgotten this interaction (answered too late) – there is nothing left to reply to
+    if (i?.receivedAt) console.error(`  Answered too late: ${Date.now() - i.receivedAt} ms after the bot received the click; the bot was last frozen ${lastFreeze.at ? `for ${lastFreeze.ms} ms, ${Math.round((Date.now() - lastFreeze.at) / 1000)} s ago` : 'never'}. Short times here mean the network to Discord is slow.`);
+    return;
+  }
   try {
     const reply = { content: errorMessage(err), flags: EPH }; // says WHY it failed and what to do, not just "something went wrong"
     if (i.replied || i.deferred) await i.followUp(reply); else await i.reply(reply);
   } catch { /* could not even tell them – already logged above */ }
+}
+
+// While JavaScript is busy no click can be answered, and Discord gives up after 3 seconds. Log every freeze that comes close, so
+// the cause of a "This interaction failed" can be found by looking at what else the log shows at that time.
+const FREEZE_CHECK_MS = 500;
+const FREEZE_LOG_MS = 1000;
+const lastFreeze = { at: 0, ms: 0 };
+function watchForFreezes() {
+  let last = performance.now();
+  setInterval(() => {
+    const now = performance.now();
+    const ms = Math.round(now - last - FREEZE_CHECK_MS);
+    last = now;
+    if (ms < FREEZE_LOG_MS) return;
+    Object.assign(lastFreeze, { at: Date.now(), ms });
+    console.warn(`The bot was frozen for ${ms} ms (buttons pressed during a freeze of about 3 seconds or more fail).`);
+  }, FREEZE_CHECK_MS).unref();
 }
 
 const knownNames = new Map(); // "server:user" -> the name last saved, so the database is only written when a name changes
@@ -1279,17 +1303,17 @@ async function handleInteraction(i) {
       };
       const wait = cooldownLeft(i);
       if (wait) return i.reply(waitMsg(wait));
-      // Does this look like a problem that has already been fixed? Say so first, and let them send the report anyway.
-      const fixedMatch = findFixedMatch({ guildId: i.guildId, text: data.text, kind: data.kind, threshold: cfgOf(i.guildId).threshold }); // same text as fileReport, so "Still happening" lands on the issue just shown
-      if (fixedMatch) {
-        pendingFixed.set(i.user.id, { data, exp: Date.now() + 30 * 60_000 });
-        return show(i, alreadyFixedPayload(fixedMatch));
-      }
-      // The player already went through the known-problems list and chose to report: file it, no more searching.
       if (filing.has(i.user.id)) return i.reply(busyMsg);
       filing.add(i.user.id);
       try {
-        await deferHidden(i); // re-hosting files can take longer than Discord's 3s limit
+        await deferHidden(i); // comparing with every issue and re-hosting files can take longer than Discord's 3s limit
+        // Does this look like a problem that has already been fixed? Say so first, and let them send the report anyway.
+        const fixedMatch = findFixedMatch({ guildId: i.guildId, text: data.text, kind: data.kind, threshold: cfgOf(i.guildId).threshold }); // same text as fileReport, so "Still happening" lands on the issue just shown
+        if (fixedMatch) {
+          pendingFixed.set(i.user.id, { data, exp: Date.now() + 30 * 60_000 });
+          return await i.editReply(alreadyFixedPayload(fixedMatch));
+        }
+        // The player already went through the known-problems list and chose to report: file it, no more searching.
         const payload = await submitReport(i, data); // (not inlined: submitReport may wrap i.editReply, so look it up afterwards)
         return await i.editReply(payload);
       } finally { filing.delete(i.user.id); }
@@ -1861,23 +1885,24 @@ async function handleInteraction(i) {
       if (i.isButton()) {
         const pool = articles.list(i.guildId, { enabledOnly: true }).filter((a) => !a.draft);
         if (!pool.length) return i.reply({ content: 'There are no published knowledge articles yet. Use **More… → Make knowledge article** on an issue to write one.', flags: EPH });
+        await i.deferReply({ flags: EPH }); // matching by meaning can take a moment on a busy server – acknowledge first
         const text = [issue.title, ...reports.forIssue(issue.id).slice(0, 3).map((r) => r.text)].join('\n');
         const score = new Map(suggest(text, pool, 25, null, new Map(), await semanticScores(text, pool)).filter((s) => s.custom).map((s) => [s.id.replace('a:', ''), s.score]));
         const ranked = [...pool].sort((a, b) => (score.get(`${b.id}`) ?? 0) - (score.get(`${a.id}`) ?? 0)).slice(0, 24);
         const options = ranked.map((a) => ({ label: trunc(a.title, 100), description: trunc(`${score.has(`${a.id}`) ? '⭐ Looks related · ' : ''}${a.body.replace(/\s+/g, ' ')}`, 100), value: String(a.id), default: a.id === issue.article_id }));
         if (issue.article_id) options.push({ label: 'Remove the linked article', value: 'none', emoji: '🚫' });
-        return i.reply({
+        return i.editReply({
           content: `Link which knowledge article to **#${issue.id} – ${trunc(issue.title, 80)}**? Players who reported it are sent the answer. ⭐ marks articles that look related.`,
           components: [row(new StringSelectMenuBuilder().setCustomId(`lkartto:${issue.id}`).setPlaceholder('Choose an article…').addOptions(options))],
-          flags: EPH,
         });
       }
       const pick = i.values[0];
       if (pick === 'none') {
+        await i.deferUpdate(); // redrawing the issue's message talks to Discord – acknowledge first
         issues.setArticle(issue.id, null);
         events.add(issue.id, 'article', i.user.id, 'Linked article removed');
         await syncMessage(client, issues.get(issue.id), trackerChannel(i));
-        return i.update({ content: `Removed the linked article from #${issue.id}.`, components: [] });
+        return i.editReply({ content: `Removed the linked article from #${issue.id}.`, components: [] });
       }
       const art = articles.get(Number(pick));
       if (!art || art.guild_id !== i.guildId) return i.update({ content: 'That article no longer exists.', components: [] });
@@ -1914,10 +1939,11 @@ async function handleInteraction(i) {
         return own(a) ? i.update(articleView(a, canDeleteArticle(i, a))) : i.update({ content: 'That article no longer exists.', embeds: [], components: [] });
       }
       if (i.isModalSubmit() && id === 'art:testm') {
+        await deferHidden(i); // matching by meaning can take a moment on a busy server – acknowledge first
         const sample = i.fields.getTextInputValue('sample');
         const list = articles.list(i.guildId, { enabledOnly: true });
         const found = suggest(sample, list, 3, null, kbBoosts(i.guildId), await semanticScores(sample, list));
-        return show(i, {
+        return i.editReply({
           content: found.length
             ? `**A player who wrote that would see these first:**\n${found.map((s, n) => `${n + 1}. ${s.custom ? '📚' : '💡'} **${trunc(s.title, 80)}** — ${Math.round(s.score * 100)}% match`).join('\n')}`
             : 'Nothing matches that text closely, so the player would just see the full list of known problems.',
@@ -2018,11 +2044,11 @@ async function handleInteraction(i) {
           return i.editReply({ content: `🧵 Done: **${r.threads}** thread${r.threads === 1 ? '' : 's'} created, history posted for **${r.histories}** issue${r.histories === 1 ? '' : 's'}, **${r.refreshed}** thread message${r.refreshed === 1 ? '' : 's'} brought up to date, **${r.archived}** closed thread${r.archived === 1 ? '' : 's'} archived.${r.failed ? `\n⚠️ ${r.failed} could not get a thread – check the bot has Create Public Threads, Send Messages in Threads and Manage Threads in <#${cfgOf(i.guildId).board_channel_id}>, the bot tries again by itself as soon as the permissions change (or press the button again).` : ''}`, embeds: [], components: [row(btn('dev:menu', 'Developer menu', '⬅️'))] });
         }
         case 'dev:export': {
+          await i.deferReply({ flags: EPH }); // building and uploading the files can take a while
           const files = exportCsv(i.guildId);
-          return i.reply({
+          return i.editReply({
             content: '📤 Here are your exports. They contain Discord user IDs, so keep them private.',
             files: [new AttachmentBuilder(files.issues, { name: 'issues.csv' }), new AttachmentBuilder(files.reports, { name: 'reports.csv' })],
-            flags: EPH,
           });
         }
         case 'dev:backup': {
@@ -2094,7 +2120,7 @@ async function handleInteraction(i) {
 
 // Many handlers end with `return i.update(...)`; if that reply fails the rejection travels out of handleInteraction (a returned
 // promise is not caught by the try/catch above), so it is caught here. Together they cover every way a click can fail.
-client.on('interactionCreate', (i) => { handleInteraction(i).catch((err) => failInteraction(i, err)); });
+client.on('interactionCreate', (i) => { i.receivedAt = Date.now(); handleInteraction(i).catch((err) => failInteraction(i, err)); });
 
 // discord.js turns any stray rejection from a listener into an 'error' event, which crashes Node when nobody listens.
 /** One log line for an automatic thread catch-up, only when it did something. */
@@ -2120,6 +2146,7 @@ client.on('error', (err) => console.error('Discord client error:', err?.code ?? 
 
 client.once('clientReady', async () => {
   const guild = process.env.GUILD_ID;
+  watchForFreezes();
   confirmUpdate(); // the bot got as far as logging in: a freshly installed version is good
   // A failure here (bad GUILD_ID, Discord hiccup, rate limit) must not stop the rest of the start-up work below.
   try {
@@ -2159,9 +2186,15 @@ client.once('clientReady', async () => {
       }
     } catch { /* no access */ }
   }
-  warmEmbeddings(); // load the meaning model in the background (the bot answers by words until it's ready)
+  // Load the meaning model in the background (the bot answers by words until it's ready), then have it read every answer once,
+  // so the first player to send a report doesn't wait for that.
+  warmEmbeddings().then(async (ready) => {
+    if (ready) for (const cfg of settings.all()) await semanticScores('warm up', articles.list(cfg.guild_id, { enabledOnly: true }));
+  }).catch((e) => console.error('Could not prepare meaning-based matching:', e.message));
   suggest('warm up the word cache so the first player is not slower than the rest', [], 1); // fills the matcher's caches
-  for (const cfg of settings.all()) try { for (const t of issues.withText(cfg.guild_id)) suggest(t.text, [], 1); } catch { /* not critical */ }
+  for (const cfg of settings.all()) try {
+    for (const t of issues.withText(cfg.guild_id)) { suggest(t.text, [], 1); await new Promise(setImmediate); } // one at a time, so clicks are answered in between
+  } catch { /* not critical */ }
 
   // Hourly housekeeping: weekly digests, hourly DB backup, expire stashed reports.
   const tick = () => {

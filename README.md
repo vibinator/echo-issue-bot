@@ -72,6 +72,8 @@ A backup is made every hour (newest 168 kept), whenever a developer presses **Ba
 - **Acknowledge first.** Anything that talks to Discord several times (changing a status, merging, withdrawing, `/setup`, viewing attachments…) answers Discord immediately and does its work afterwards, so a slow network or a busy NAS can't run out Discord's 3-second window.
 - **A failed click never stops the bot.** If Discord rejects a reply (for example "Unknown interaction" because it was answered too late), the error is logged with its reason, the person is told when that is still possible, and the bot carries on.
 - **Fast matching.** Words are spell-checked once and remembered, duplicate review compares only issues that share meaningful words, and the database uses WAL mode with proper indexes. On 600 issues: filing a report ≈ 4 ms, drawing an issue card ≈ 6 ms, the duplicate review ≈ 0.15 s (it used to take over 2 seconds and freeze the bot meanwhile). Set `DB_WAL=0` if the data folder is on a network share (SMB/NFS).
+- **The meaning model runs on its own thread**, on one CPU core (`src/embedWorker.js`). Its library blocks while it loads and works; on the main thread that froze every button.
+- **Freezes are logged.** `The bot was frozen for … ms` means something kept the bot from answering clicks; `Answered too late: …` follows a click that failed and says whether the bot or the network was slow.
 - `npm test` includes speed guards and a test that a failing reply cannot crash the bot.
 
 ## How the matching works

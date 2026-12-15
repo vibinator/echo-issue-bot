@@ -699,7 +699,7 @@ console.log('10. dev tools');
   r = await press(dev, panelScreen, 'dev:digest');
   check(has(r.out.payload, /digest was posted/) && digestCh.sent.filter((m) => !/proposed|New issue|Reopened|Developer board/.test(JSON.stringify(plain(m.payload)))).length === 1, 'the digest is posted to the digest channel');
   r = await press(dev, panelScreen, 'dev:export');
-  check(r.i.responses.some((x) => x.type === 'reply') && has(r.out.payload, /user IDs/), 'the export warns it contains user IDs');
+  check(r.i.responses[0].type === 'deferReply' && has(r.out.payload, /user IDs/), 'the export answers first and warns it contains user IDs');
   r = await press(dev, panelScreen, 'dev:backup');
   check(has(r.out.payload, /Backup saved/), 'a backup can be made on demand');
   // merge i2 into i1 from the issue card

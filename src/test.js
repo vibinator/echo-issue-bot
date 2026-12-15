@@ -166,9 +166,9 @@ assert.deepEqual(rows.map((r) => r.kind).sort(), ['image', 'log', 'video']);
 const stored = rows.filter((r) => r.path);
 assert.equal(stored.length, 2, 'uploaded files are saved on disk');
 assert.ok(stored.every((r) => r.path.startsWith(`${ev1.reportId}/`) && !/\s/.test(r.path)), 'one private folder per report, with a safe file name');
-assert.equal(readStored(stored[0].path).toString(), 'bytes of shot.png?ex=1');
-assert.equal(readStored('../../etc/passwd'), null, 'stored files cannot be read from outside the evidence folder');
-assert.equal(readStored(`${ev1.reportId}/nope.png`), null);
+assert.equal((await readStored(stored[0].path)).toString(), 'bytes of shot.png?ex=1');
+assert.equal(await readStored('../../etc/passwd'), null, 'stored files cannot be read from outside the evidence folder');
+assert.equal(await readStored(`${ev1.reportId}/nope.png`), null);
 const embed1 = renderIssue(issues.get(ev1.issue.id)).embeds[0].toJSON();
 const evField = embed1.fields.find((f) => f.name.startsWith('📎'));
 assert.ok(evField && evField.value.startsWith('3 attached') && !evField.value.includes('youtu.be') && !evField.value.includes('shot.png'),
@@ -869,6 +869,34 @@ assert.match(told[0], /isn't allowed to do that in this channel/, 'and the messa
   assert.ok(timed(() => sg('problm parseing the pakage on my qest', [], 25, 'install')) < 100, 'looking up known problems is quick');
 }
 
+// ---- nothing slow may run before Discord is answered, and the meaning model must never run on the bot's own thread ----
+{
+  const { setEmbedder } = await import('./embed.js');
+  const { readFileSync: readSrc } = await import('node:fs');
+  assert.ok(!/huggingface/.test(readSrc(new URL('./embed.js', import.meta.url), 'utf8')), 'the model library (which blocks while it works) is only loaded by embedWorker.js');
+
+  const SG = 'gSlow';
+  settings.set(SG, 'c', 'devs');
+  const art = articles.add({ guild_id: SG, title: 'Hands stop moving', symptoms: 'controllers not tracking', body: 'Restart SteamVR' });
+  const slowIssue = fileReport({ guildId: SG, userId: 'z', text: 'My hands stop moving in the arena' }).issue;
+  const order = [];
+  setEmbedder(async (texts) => { order.push('model'); return texts.map(() => [1, 0]); });
+  const slow = (kind, customId, extra = {}) => ({
+    guildId: SG, customId, user: { id: 'd' }, member: { roles: ['devs'] }, replied: false, deferred: false,
+    isChatInputCommand: () => false, isButton: () => kind === 'button', isModalSubmit: () => kind === 'modal', isStringSelectMenu: () => kind === 'select', isChannelSelectMenu: () => false, isUserSelectMenu: () => false,
+    deferReply: async () => { order.push('answered'); }, deferUpdate: async () => { order.push('answered'); },
+    reply: async () => { order.push('answered'); }, update: async () => { order.push('answered'); }, editReply: async () => { order.push('result'); }, followUp: async () => {}, ...extra,
+  });
+  for (const i of [slow('button', `lkart:${slowIssue.id}`), slow('modal', 'art:testm', { fields: { getTextInputValue: () => 'my hands are stuck' } })]) {
+    order.length = 0;
+    await ui.handleInteraction(i);
+    assert.equal(order[0], 'answered', `${i.customId} answers Discord before it starts matching by meaning`);
+    assert.ok(order.includes('model') && order.at(-1) === 'result', `${i.customId} then shows the result`);
+  }
+  setEmbedder(null);
+  articles.delete(art);
+}
+
 // ---- shortening text never splits an emoji; other languages keep their letters and still group ----
 const { trunc: safeTrunc } = await import('./text.js');
 for (let n = 90; n <= 100; n++) {
@@ -978,7 +1006,7 @@ assert.ok(tokenize('Привет мир').length >= 2, 'Cyrillic words are kept'
   assert.ok(many.failed.every((f) => f.reason === 'too many files'));
   const stored = Ev.forReport(r.reportId).find((e) => e.path);
   assert.ok(storedSize(stored.path) > 0 && storedSize('../../etc/passwd') === null, 'stored size is read inside the evidence folder only');
-  assert.ok(usedBytes() > 0);
+  assert.ok(await usedBytes() > 0);
 
   // a redirect is never followed (the host check would be pointless otherwise)
   const realFetch = globalThis.fetch;
