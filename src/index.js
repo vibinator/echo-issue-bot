@@ -59,7 +59,12 @@ const commands = [
 
 // Nothing the bot sends may ping anyone by accident: players' own words (an issue title like "@everyone fix this") end up in
 // thread messages, so mentions are switched off for every message unless a call asks otherwise.
-const client = new Client({ intents: [GatewayIntentBits.Guilds], allowedMentions: { parse: [], repliedUser: false } });
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds], allowedMentions: { parse: [], repliedUser: false },
+  // Discord allows only a few renames per thread every 10 minutes. By default discord.js holds an extra one back until it is allowed, for
+  // minutes, and archiving that thread waits behind it. Have it refused instead: service.js tries again when Discord allows it (retryWhenAllowed).
+  rest: { rejectOnRateLimit: (l) => l.sublimitTimeout > 0 && l.method === 'PATCH' && l.route === '/channels/:id' },
+});
 
 // ---------- helpers ----------
 
@@ -698,6 +703,28 @@ async function tellMerged(into, userIds) {
   await notifyReporters(client, into, `🔀 Your report was merged into #${into.id}, which is already known.\n${STATUS_DM[into.status](`#${into.id} – ${trunc(into.title, 120)}`)}${update}${devNote}`, userIds).catch(() => {});
 }
 
+// Work on an issue's developer thread takes several calls to Discord, and the person who clicked doesn't need to wait for it. A handler
+// queues it with afterAnswer: it starts once the click has been answered (also when that answer failed – the change itself is saved) and
+// runs in order per issue.
+const queued = new WeakMap(); // interaction -> [{ issueId, work }]
+const threadWork = new Map(); // issue id -> the last job started for it
+function afterAnswer(i, issueId, work) {
+  if (!queued.has(i)) queued.set(i, []);
+  queued.get(i).push({ issueId, work });
+}
+function startThreadWork(i) {
+  for (const { issueId, work } of queued.get(i) ?? []) {
+    const job = (threadWork.get(issueId) ?? Promise.resolve()).then(work)
+      .catch((e) => console.error(`Updating the developer thread of issue #${issueId} failed:`, e?.message ?? e));
+    threadWork.set(issueId, job);
+    job.then(() => { if (threadWork.get(issueId) === job) threadWork.delete(issueId); });
+  }
+  queued.delete(i);
+}
+/** Resolves once no thread work is left (for the tests). */
+async function threadWorkDone() { while (threadWork.size) await Promise.all(threadWork.values()); }
+
+/** Change an issue's status. The developer thread follows after the click is answered (see afterAnswer). */
 async function applyStatus(i, issue, status,{ version, note } = {}) {
   const old = issue.status;
   issues.setStatus(issue.id, status, i.user.id, version);
@@ -708,18 +735,18 @@ async function applyStatus(i, issue, status,{ version, note } = {}) {
     const s = STATUSES[status];
     const ver = status === 'fixed' && fresh.fixed_version ? ` (fixed in \`${fresh.fixed_version}\`)` : '';
     events.add(issue.id, 'status', i.user.id, `${STATUSES[old]?.label} → ${s.label}${ver}`);
-    await threadSay(client, fresh, `${s.emoji} <@${i.user.id}> set the status to **${s.label}**${ver}.`);
-    await syncTalkThread(client, fresh); // closed -> archived, reopened -> created/unarchived
+    afterAnswer(i, issue.id, async () => {
+      await threadSay(client, fresh, `${s.emoji} <@${i.user.id}> set the status to **${s.label}**${ver}.`);
+      await syncTalkThread(client, fresh); // closed -> archived, reopened -> created/unarchived
+      if (status === 'fixed') await proposeArticle(fresh, i.user.id);
+    });
     if (STATUS_DM[status]) {
       const update = status === 'fixed' && fresh.fixed_version ? `\nUpdate to version \`${fresh.fixed_version}\` (or newer) to get the fix.` : '';
       const devNote = fresh.dev_note ? `\n> ${fresh.dev_note}` : '';
       notifyReporters(client, fresh, `${STATUS_DM[status](`#${fresh.id} – ${trunc(fresh.title, 120)}`)}${update}${devNote}`).catch(() => {});
     }
-    if (status === 'fixed') {
-      await proposeArticle(fresh, i.user.id);
-    }
     refreshPanel(i.guildId);
-  }
+  } else afterAnswer(i, issue.id, () => syncTalkThread(client, fresh)); // answering a click inside an archived thread reopens it: archive it again
   return fresh;
 }
 
@@ -749,13 +776,15 @@ async function submitReport(i, { text, platform, version, evidence, kind = 'bug'
   const saved = ev.saved;
   if (saved) scanAfterReply(i, { reportId: res.reportId, text, kind });
   if (saved) await syncMessage(client, issues.get(res.issue.id), cfg.channel_id);
-  if (res.reopened) {
-    await threadSay(client, res.issue, `⚠️ Reopened by a new report${res.fixedVersion ? ` (it was fixed in \`${res.fixedVersion}\`${version ? `; reporter is on \`${version}\`` : ''})` : ''}.`);
-  }
   const fresh = issues.get(res.issue.id);
-  if (!res.created) await talkReport(client, fresh, { label: `➕ New report added (${Math.round(res.score * 100)}% alike)${res.reopened ? ', reopened it' : ''}:`, userId: i.user.id, text, platform, version });
-  await syncTalkThread(client, fresh);
-  if (res.created) alertDevs(fresh, 'new'); else if (res.reopened) alertDevs(fresh, 'reopened');
+  const sim = Math.round(res.score * 100);
+  afterAnswer(i, fresh.id, async () => {
+    if (res.reopened) await threadSay(client, res.issue, `⚠️ Reopened by a new report${res.fixedVersion ? ` (it was fixed in \`${res.fixedVersion}\`${version ? `; reporter is on \`${version}\`` : ''})` : ''}.`);
+    if (!res.created) await talkReport(client, fresh, { label: `➕ New report added (${sim}% alike)${res.reopened ? ', reopened it' : ''}:`, userId: i.user.id, text, platform, version });
+    await syncTalkThread(client, fresh);
+    if (!res.created) await threadSay(client, fresh, `➕ Another player's report was added to this issue (it looked about ${sim}% alike).`);
+    if (res.created || res.reopened) await alertDevs(fresh, res.created ? 'new' : 'reopened');
+  });
   refreshPanel(i.guildId);
   const where = fresh.channel_id ? ` You can follow the discussion in <#${fresh.channel_id}>.` : '';
   const evidenceLine = (saved ? `\n📎 Saved ${countLine(saved)} with your report – only you and the developers can see them.` : '') + failNote(ev);
@@ -770,9 +799,7 @@ async function submitReport(i, { text, platform, version, evidence, kind = 'bug'
   }
 
   // The report matched an issue that already exists: say so loudly, show what it matched, and offer to separate it.
-  const sim = Math.round(res.score * 100);
   const stats = reports.stats(fresh.id);
-  await threadSay(client, fresh, `➕ Another player's report was added to this issue (it looked about ${sim}% alike).`);
   const embed = new EmbedBuilder().setColor(0xf39c12).setTitle(trunc(`🔗 Similar issue found: #${fresh.id} · ${fresh.title}`, 256))
     .setDescription('Your report looked like this issue that someone already reported, so it was **added to it** instead of creating a duplicate.')
     .addFields(
@@ -1166,6 +1193,10 @@ function rememberName(i) {
 }
 
 async function handleInteraction(i) {
+  try { return await answerInteraction(i); } finally { startThreadWork(i); }
+}
+
+async function answerInteraction(i) {
   try {
     if (!i.guildId) { // used in a private message: the bot only works inside a server
       if (i.isRepliable?.() ?? true) await i.reply({ content: 'This only works inside a server, not in private messages.', flags: EPH });
@@ -1475,9 +1506,7 @@ async function handleInteraction(i) {
       if (status === 'fixed' && issue.status !== 'fixed') return i.showModal(fixedModal(issue));
       await i.deferUpdate(); // acknowledge first: changing a status edits the card and sends DMs
       const done = await applyStatus(i, issue, status);
-      if (i.channelId !== issue.talk_thread_id) return i.editReply(card(i, done));
-      await i.editReply(talkIntro(done)); // in the developer thread the intro message stays the control
-      return syncTalkThread(client, done); // redrawing it reopens the thread: archive it again if the issue is closed
+      return i.editReply(i.channelId === issue.talk_thread_id ? talkIntro(done) : card(i, done)); // in the developer thread the intro message stays the control
     }
     if (i.isButton() && id.startsWith('stbtn:')) { // status buttons in an issue's developer thread
       if (!isDev(i)) return devOnly(i, "change an issue's status");
@@ -1487,9 +1516,7 @@ async function handleInteraction(i) {
       if (!STATUSES[status] || status === issue.status) return i.deferUpdate();
       if (status === 'fixed') return i.showModal(fixedModal(issue));
       await i.deferUpdate();
-      const fresh = await applyStatus(i, issue, status);
-      await i.editReply(talkIntro(fresh));
-      return syncTalkThread(client, fresh); // editing a message in an archived thread reopens it: archive it again if the issue is closed
+      return i.editReply(talkIntro(await applyStatus(i, issue, status)));
     }
     if (i.isModalSubmit() && id.startsWith('fixed:')) {
       if (!isDev(i)) return devOnly(i, "change an issue's status");
@@ -1502,8 +1529,7 @@ async function handleInteraction(i) {
         note: i.fields.getTextInputValue('text').trim(),
       });
       const fromMove = fromCard && i.message?.components?.some((r) => r.components?.some((c) => c.customId?.startsWith('bfd:')));
-      await i.editReply(fromMove ? boardPayload(i.guildId) : fromCard && i.channelId === issue.talk_thread_id ? talkIntro(fresh) : fromCard ? card(i, fresh) : { content: `Marked #${issue.id} fixed.` });
-      return syncTalkThread(client, fresh); // editing a message in an archived thread reopens it
+      return i.editReply(fromMove ? boardPayload(i.guildId) : fromCard && i.channelId === issue.talk_thread_id ? talkIntro(fresh) : fromCard ? card(i, fresh) : { content: `Marked #${issue.id} fixed.` });
     }
     if (i.isStringSelectMenu() && id.startsWith('prio:')) {
       if (!isDev(i)) return devOnly(i, 'change priority');
@@ -1599,12 +1625,15 @@ async function handleInteraction(i) {
       if (reopened) {
         issues.setStatus(issue.id, 'new', null);
         events.add(issue.id, 'reopened', i.user.id, issue.fixed_version ? `was fixed in ${issue.fixed_version}` : null);
-        await threadSay(client, issue, `⚠️ Reopened by another report${issue.fixed_version ? ` (it was fixed in \`${issue.fixed_version}\`${version ? `; reporter is on \`${version}\`` : ''})` : ''}.`);
       } else issues.touch(issue.id);
       await syncMessage(client, issues.get(issue.id), trackerChannel(i));
-      await talkReport(client, issue, { label: "➕ **I have this too**:", userId: i.user.id, text: i.fields.getTextInputValue('text').trim(), platform: i.fields.getTextInputValue('platform').trim(), version });
-      await syncTalkThread(client, issues.get(issue.id));
-      if (reopened) { alertDevs(issues.get(issue.id), 'reopened'); refreshPanel(i.guildId); }
+      afterAnswer(i, issue.id, async () => {
+        if (reopened) await threadSay(client, issue, `⚠️ Reopened by another report${issue.fixed_version ? ` (it was fixed in \`${issue.fixed_version}\`${version ? `; reporter is on \`${version}\`` : ''})` : ''}.`);
+        await talkReport(client, issue, { label: "➕ **I have this too**:", userId: i.user.id, text: i.fields.getTextInputValue('text').trim(), platform: i.fields.getTextInputValue('platform').trim(), version });
+        await syncTalkThread(client, issue);
+        if (reopened) await alertDevs(issues.get(issue.id) ?? issue, 'reopened');
+      });
+      if (reopened) refreshPanel(i.guildId);
       return i.editReply({ content: `✅ **Thanks – your report was added to #${issue.id}.**${saved ? `\n📎 Saved ${countLine(saved)} with it – only you and the developers can see them.` : ''}${failNote(ev)}\nYou'll get a message when its status changes. See everything under **My issues**.` });
       } finally { filing.delete(i.user.id); }
     }
@@ -2241,7 +2270,7 @@ export {
   panelPayload, devMenuPayload, reportTypePayload, reportModal, meTooModal, editModal, addEvidenceModal, noteModal, fixedModal,
   faqPayload, faqAnswerPayload, browsePayload, settingsPayload, dupPayload, minePayload, trackPayload, articlesPayload, articleView,
   articleStats, articleModal, commands, timeline, failNote, canManageArticles, isDev, articleMenuPayload, client, failInteraction,
-  handleInteraction,
+  handleInteraction, threadWorkDone,
 };
 
 // A network blip (for example a DNS lookup failing right at startup) must not take the bot down: keep retrying.

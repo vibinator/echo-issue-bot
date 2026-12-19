@@ -333,19 +333,39 @@ export function talkThreadWarning(issue, stage, e, hubId) {
 /** Thread title: the status first, so the thread list reads like the board ("Seen · #10 title"). */
 export const talkName = (issue) => trunc(`${STATUSES[issue.status]?.label ?? issue.status} · #${issue.id} ${issue.title.replace(/\s+/g, ' ')}`, 100);
 
-/** Rename the thread to match the issue's status (Discord limits renames, so a refusal is ignored). */
-async function renameTalk(t, issue) {
+/**
+ * Discord refused a change to a thread because of its limit on renames (it says for how long): bring the thread in line with its issue
+ * once that time is over – with the status the issue has by then. One retry per thread. Returns false for any other error.
+ */
+const limited = new Map(); // thread id -> id of the issue to follow
+function retryWhenAllowed(client, threadId, issue, e) {
+  if (!(e?.sublimitTimeout > 0)) return false;
+  const waiting = limited.has(threadId);
+  limited.set(threadId, issue.id);
+  if (waiting) return true;
+  console.log(`Developer thread of issue #${issue.id}: Discord allows no more renames for now, trying again in ${Math.ceil(e.sublimitTimeout / 1000)} s.`);
+  setTimeout(() => {
+    const x = issues.get(limited.get(threadId));
+    limited.delete(threadId);
+    if (x) syncTalkThread(client, x);
+  }, e.sublimitTimeout).unref?.();
+  return true;
+}
+
+/** Rename the thread to match the issue's status. Never waits for Discord's limit on renames: a refused one is tried again later. */
+async function renameTalk(client, t, issue) {
+  if (limited.has(t.id)) { limited.set(t.id, issue.id); return; } // the retry uses the newest name
   const name = talkName(issue);
   if (t.name === name) return;
   const wasArchived = t.archived;
   if (wasArchived) await t.setArchived(false).catch(() => {}); // an archived thread cannot be renamed
-  await t.setName(name, 'Issue status changed').catch(() => {});
+  await t.setName(name, 'Issue status changed').catch((e) => retryWhenAllowed(client, t.id, issue, e));
   if (wasArchived) await t.setArchived(true).catch(() => {});
 }
 
 /** A Fixed / Can't reproduce / Won't fix issue's thread stays archived (hidden from the channel's active list) even after the bot posts in it. */
-async function keepHidden(t, issue) {
-  if (!OPEN_STATUSES.includes(issue.status) && !issues.byTalkThread(t.id).some((x) => OPEN_STATUSES.includes(x.status))) await t.setArchived(true).catch(() => {});
+async function keepHidden(client, t, issue) {
+  if (!OPEN_STATUSES.includes(issue.status) && !issues.byTalkThread(t.id).some((x) => OPEN_STATUSES.includes(x.status))) await t.setArchived(true).catch((e) => retryWhenAllowed(client, t.id, issue, e));
 }
 
 /** The first message of an issue's developer thread: what it is, a status menu for developers, and the note / merge buttons. */
@@ -370,8 +390,8 @@ export async function openTalkThread(client, issue) {
     try {
       const t = await client.channels.fetch(fresh.talk_thread_id);
       if (t.locked) await t.setLocked(false, 'Developers need to write here').catch(() => {}); // older threads were locked, which blocks developers without Manage Threads
-      if (t.archived) await t.setArchived(false).catch(() => {});
-      await renameTalk(t, fresh);
+      if (t.archived) await t.setArchived(false).catch((e) => retryWhenAllowed(client, t.id, fresh, e));
+      await renameTalk(client, t, fresh);
       return { thread: t, existing: true };
     } catch { /* gone: make a new one */ }
   }
@@ -406,10 +426,11 @@ export function syncTalkThread(client, issue) {
         stage = 'archive';
         // force: the cached copy can still say "archived" after a button press in the thread just reopened it
         const t = await client.channels.fetch(fresh.talk_thread_id, { force: true });
-        await renameTalk(t, fresh);
+        await renameTalk(client, t, fresh);
         await t.setArchived(true, `Issue ${fresh.status}`); // always: hides it from the channel's thread list
       }
     } catch (e) {
+      if (fresh?.talk_thread_id && retryWhenAllowed(client, fresh.talk_thread_id, fresh, e)) return;
       console.error(`Developer thread ${stage} failed for issue #${issue.id}:`, e.message);
       const code = e?.code ?? e?.rawError?.code;
       const g = issue.guild_id, hub = settings.get(g)?.board_channel_id;
@@ -524,7 +545,7 @@ export async function refreshThreads(client, guildId) {
       const wasOpen = !t.archived;
       await syncTalkThread(client, issue);
       if (wasOpen) out.archived++;
-    } else await renameTalk(t, issues.get(issue.id));
+    } else await renameTalk(client, t, issues.get(issue.id));
   }
   return out;
 }
@@ -581,7 +602,7 @@ export function catchUpThreads(client, guildId, { refresh = false, full = false 
 export async function talkSay(client, issue, text) {
   const fresh = issues.get(issue.id);
   if (!fresh?.talk_thread_id) return;
-  try { const t = await client.channels.fetch(fresh.talk_thread_id); await t.send(text); await keepHidden(t, fresh); } catch { /* thread gone */ }
+  try { const t = await client.channels.fetch(fresh.talk_thread_id); await t.send(text); await keepHidden(client, t, fresh); } catch { /* thread gone */ }
 }
 
 /**
@@ -599,7 +620,7 @@ export async function talkReport(client, issue, { label, userId, text, platform,
       content: trunc(`${label} <@${userId}>${meta ? ` · ${meta}` : ''}${body ? `\n> ${body.replace(/\s+/g, ' ')}` : ''}`, 1900),
       allowedMentions: { parse: [] },
     });
-    await keepHidden(t, fresh);
+    await keepHidden(client, t, fresh);
   } catch { /* thread gone */ }
 }
 

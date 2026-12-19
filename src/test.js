@@ -897,6 +897,29 @@ assert.match(told[0], /isn't allowed to do that in this channel/, 'and the messa
   articles.delete(art);
 }
 
+// ---- Discord's limit on thread renames: the real discord.js client must refuse an extra rename at once, not hold it (and archiving) back ----
+{
+  const { Routes } = await import('discord.js');
+  const { rest } = ui.client;
+  const { makeRequest } = rest.options;
+  rest.setToken('test');
+  let renames = 0;
+  rest.options.makeRequest = async (_url, o) => { // the second rename is over the limit
+    const over = JSON.parse(o.body).name && ++renames === 2;
+    return new Response(JSON.stringify(over ? { message: 'You are being rate limited.', retry_after: 2, global: false } : { id: '1' }), {
+      status: over ? 429 : 200,
+      headers: { 'content-type': 'application/json', 'x-ratelimit-limit': '5', 'x-ratelimit-remaining': '4', 'x-ratelimit-reset-after': '1', 'x-ratelimit-bucket': 'b', ...(over ? { 'retry-after': '2' } : {}) },
+    });
+  };
+  const edit = (body) => rest.patch(Routes.channel('123456789012345678'), { body: { name: undefined, ...body } }); // as discord.js edits a thread
+  const start = performance.now();
+  await edit({ name: 'Seen' });
+  await assert.rejects(edit({ name: 'Being fixed' }), (e) => e.sublimitTimeout >= 2000, 'a rename over the limit is refused, saying how long to wait');
+  await edit({ archived: true });
+  assert.ok(performance.now() - start < 1000, 'neither the refused rename nor archiving waits for the limit');
+  rest.options.makeRequest = makeRequest;
+}
+
 // ---- shortening text never splits an emoji; other languages keep their letters and still group ----
 const { trunc: safeTrunc } = await import('./text.js');
 for (let n = 90; n <= 100; n++) {

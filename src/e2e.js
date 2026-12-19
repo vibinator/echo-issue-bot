@@ -55,6 +55,7 @@ async function run(i, label = i.customId ?? i.commandName) {
   const before = logged.length;
   interactions++;
   await handleInteraction(i);
+  await ui.threadWorkDone(); // the developer threads are updated after the answer
   const out = outcome(i);
   const failed = logged.slice(before).filter((l) => /^Interaction .* failed/.test(l));
   check(out.responded, `[${label}] the bot never answered (Discord would show "This interaction failed")`);
@@ -68,6 +69,15 @@ async function run(i, label = i.customId ?? i.commandName) {
     check(new Set(ids).size === ids.length, `[${label}] duplicate custom ids on one message: ${ids.filter((x, n) => ids.indexOf(x) !== n)}`);
   }
   return out;
+}
+
+/** Runs an interaction and says how many calls to Discord it made before the person saw the result (their own answers don't count, nor do messages to players: nobody waits for those). */
+async function callsBeforeResult(i) {
+  const calls = () => sim.apiCalls - sim.dms.length;
+  const start = calls(); const send = i.editReply; let before = null;
+  i.editReply = (p) => { before ??= calls() - start; return send(p); };
+  await run(i);
+  return { before, after: calls() - start - before };
 }
 
 /** The message a person is looking at after an interaction (ephemeral replies create a new one; updates keep it). */
@@ -467,6 +477,29 @@ console.log('8. developer workflow');
     await choose(dev, cardScreen(), `status:${aliceIssueId}`, [before]);
     check(db.issues.get(aliceIssueId).status === before, 'status restored for the tests that follow');
   }
+  { // the result is shown before the developer thread is touched, and Discord's limit on renames holds nothing up
+    const { talkName } = await import('./service.js');
+    const before = db.issues.get(aliceIssueId).status;
+    const set = (status) => callsBeforeResult(interaction({ kind: 'select', customId: `status:${aliceIssueId}`, who: dev, values: [status], screen: cardScreen(), channel: panelCh }));
+    const nameNow = () => talkName(db.issues.get(aliceIssueId));
+    const said = talk.sent.length;
+    const w = await set('wont_fix');
+    check(w.before === 0 && w.after > 0, `a status change shows its result first, then updates the thread (${w.before} calls before, ${w.after} after)`);
+    check(talk.sent.length === said + 1 && talk.name === nameNow() && talk.archived, 'the thread still gets its message, its new name and is archived');
+    let tries = 0; const { setName } = talk;
+    talk.setName = function (n) { tries++; return setName.call(this, n); };
+    const oldName = talk.name;
+    sim.renameWait = 150;
+    for (const s of ['seen', 'in_progress', 'cannot_reproduce']) await set(s);
+    check(tries === 1 && talk.name === oldName, `while Discord refuses renames the bot does not keep trying (${tries} tries)`);
+    check(talk.archived, 'a closed issue is archived straight away, also while its rename has to wait');
+    sim.renameWait = 0;
+    await new Promise((res) => setTimeout(res, 250));
+    check(tries === 2 && talk.name === nameNow() && talk.archived, 'once allowed, the thread gets the newest name in one go and stays archived');
+    delete talk.setName;
+    await set(before);
+    check(db.issues.get(aliceIssueId).status === before && !talk.archived && talk.name === nameNow(), 'reopened again for the tests that follow');
+  }
   {
     const sv = await import('./service.js');
     const n = sv.fileReport({ guildId: 'G', userId: 'zed', threshold: 0.99, text: 'Totally unrelated: fireworks never stop playing in the lobby' });
@@ -851,6 +884,18 @@ console.log('12b. security and unusual input');
     const res = await submit(carol, panelScreen, 'report:bug', { text, platform: '', version: '', links: '' });
     check(has(res.out.payload, /report has been|similar issue/), `an unusual report is accepted: ${text.slice(0, 30)}…`);
   }
+  { // the player sees the confirmation before the developer thread is made or written in
+    const send = (customId, who, text, screen = panelScreen) => callsBeforeResult(interaction({ kind: 'modal', customId, who, fields: { text, platform: '', version: '', links: '' }, screen, channel: panelCh }));
+    const a = await send('report:bug', person('rey', { roles: [ROLE.users] }), 'Gondola ride above the mountains spins upside down forever');
+    const made = db.issues.list('G').find((x) => /Gondola/.test(x.title));
+    const thread = sim.registry.get(made?.talk_thread_id);
+    const says = (re) => thread?.sent.filter((m) => re.test(JSON.stringify(plain(m.payload)))).length;
+    check(a.before === 0 && a.after > 0 && says(/New issue/) === 1, `a new report is confirmed first, then gets its thread and alert (${a.before} calls before, ${a.after} after)`);
+    const b = await send('report:bug', person('sol', { roles: [ROLE.users] }), 'Gondola ride above the mountains spins upside down');
+    check(b.before === 0 && b.after > 0 && says(/New report added/) === 1, `a report that joins an issue is confirmed first, then posted in the thread (${b.before} calls before, ${b.after} after)`);
+    const c = await send(`plus:${made?.id}`, person('tam', { roles: [ROLE.users] }), 'the gondola does it for me too', cardOf(made.id));
+    check(c.before === 0 && c.after > 0 && says(/I have this too/) === 1, `"I have this too" is confirmed first, then posted in the thread (${c.before} calls before, ${c.after} after)`);
+  }
   for (const it of db.issues.list('G')) {
     check(!/\ud[89ab][0-9a-f]{2}(?!\ud[c-f])/i.test(JSON.stringify(plain(renderIssue(it)))), 'no half-emoji ended up in a card');
   }
@@ -905,7 +950,7 @@ for (const [who, name] of [[outsider, 'outsider'], [alice, 'player'], [editor, '
 
 // ================================================================= result
 console.error = realError;
-const unexpected = logged.filter((l) => /Unhandled|TypeError|ReferenceError|Cannot read|is not a function|failed because of an unexpected/.test(l));
+const unexpected = logged.filter((l) => /Unhandled|TypeError|ReferenceError|Cannot read|is not a function|failed because of an unexpected|Updating the developer thread/.test(l));
 for (const l of unexpected) failures.push(`unexpected error in the log: ${l.slice(0, 220)}`);
 console.log(`\nran ${interactions} interactions · slowest acknowledgement ${worstAck} ms (limit 3000) · pressed ${Object.entries(counts).map(([k, v]) => `${v} controls as ${k}`).join(', ')}`);
 if (failures.length) {

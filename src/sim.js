@@ -66,7 +66,7 @@ export class FakeThread extends FakeChannel {
   }
   async setArchived(v) { tick(); this.archived = v; return this; }
   async setLocked(v) { tick(); this.locked = v; return this; }
-  async setName(n) { tick(); this.name = n; return this; }
+  async setName(n) { tick(); if (sim.renameWait) throw Object.assign(new Error('You are being rate limited.'), { sublimitTimeout: sim.renameWait }); this.name = n; return this; } // sim.renameWait: Discord's limit on renames, in ms
   async send(payload) { if (this.archived) { this.archived = false; } return super.send(payload); } // sending reopens a thread
 }
 
