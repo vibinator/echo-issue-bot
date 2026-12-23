@@ -715,40 +715,48 @@ function afterAnswer(i, issueId, work) {
   queued.get(i).push({ issueId, work });
 }
 function startThreadWork(i) {
-  for (const { issueId, work } of queued.get(i) ?? []) {
-    const job = (threadWork.get(issueId) ?? Promise.resolve()).then(work)
-      .catch((e) => console.error(`Updating the developer thread of issue #${issueId} failed:`, e?.message ?? e));
-    threadWork.set(issueId, job);
-    job.then(() => { if (threadWork.get(issueId) === job) threadWork.delete(issueId); });
-  }
+  for (const { issueId, work } of queued.get(i) ?? []) queueThreadWork(issueId, work);
   queued.delete(i);
+}
+function queueThreadWork(issueId, work) {
+  const job = (threadWork.get(issueId) ?? Promise.resolve()).then(work)
+    .catch((e) => console.error(`Updating the developer thread of issue #${issueId} failed:`, e?.message ?? e));
+  threadWork.set(issueId, job);
+  job.then(() => { if (threadWork.get(issueId) === job) threadWork.delete(issueId); });
 }
 /** Resolves once no thread work is left (for the tests). */
 async function threadWorkDone() { while (threadWork.size) await Promise.all(threadWork.values()); }
 
 /** Change an issue's status. The developer thread follows after the click is answered (see afterAnswer). */
-async function applyStatus(i, issue, status,{ version, note } = {}) {
+const applyStatus = (i, issue, status, extra = {}) => changeStatus(issue, status, {
+  ...extra, userId: i.user.id, channelId: trackerChannel(i), later: (work) => afterAnswer(i, issue.id, work),
+});
+/** Someone moved or ticked the issue's card on Trello: exactly what the status buttons do, without a Discord user to name. */
+const applyTrelloStatus = (issue, status) => changeStatus(issue, status, {
+  userId: null, channelId: settings.get(issue.guild_id)?.channel_id, later: (work) => queueThreadWork(issue.id, work),
+});
+async function changeStatus(issue, status, { version, note, userId, channelId, later }) {
   const old = issue.status;
-  issues.setStatus(issue.id, status, i.user.id, version);
-  if (note !== undefined) issues.setNote(issue.id, note || null, i.user.id); // an empty box clears the note
+  issues.setStatus(issue.id, status, userId, version, true);
+  if (note !== undefined) issues.setNote(issue.id, note || null, userId); // an empty box clears the note
   const fresh = issues.get(issue.id);
-  await syncMessage(client, fresh, trackerChannel(i));
+  await syncMessage(client, fresh, channelId);
   if (status !== old) {
     const s = STATUSES[status];
     const ver = status === 'fixed' && fresh.fixed_version ? ` (fixed in \`${fresh.fixed_version}\`)` : '';
-    events.add(issue.id, 'status', i.user.id, `${STATUSES[old]?.label} → ${s.label}${ver}`);
-    afterAnswer(i, issue.id, async () => {
-      await threadSay(client, fresh, `${s.emoji} <@${i.user.id}> set the status to **${s.label}**${ver}.`);
+    events.add(issue.id, 'status', userId, `${STATUSES[old]?.label} → ${s.label}${ver}${userId ? '' : ' (on Trello)'}`);
+    later(async () => {
+      await threadSay(client, fresh, `${s.emoji} ${userId ? `<@${userId}>` : 'Someone on Trello'} set the status to **${s.label}**${ver}.`);
       await syncTalkThread(client, fresh); // closed -> archived, reopened -> created/unarchived
-      if (status === 'fixed') await proposeArticle(fresh, i.user.id);
+      if (status === 'fixed') await proposeArticle(fresh, userId);
     });
     if (STATUS_DM[status]) {
       const update = status === 'fixed' && fresh.fixed_version ? `\nUpdate to version \`${fresh.fixed_version}\` (or newer) to get the fix.` : '';
       const devNote = fresh.dev_note ? `\n> ${fresh.dev_note}` : '';
       notifyReporters(client, fresh, `${STATUS_DM[status](`#${fresh.id} – ${trunc(fresh.title, 120)}`)}${update}${devNote}`).catch(() => {});
     }
-    refreshPanel(i.guildId);
-  } else afterAnswer(i, issue.id, () => syncTalkThread(client, fresh)); // answering a click inside an archived thread reopens it: archive it again
+    refreshPanel(fresh.guild_id);
+  } else later(() => syncTalkThread(client, fresh)); // answering a click inside an archived thread reopens it: archive it again
   return fresh;
 }
 
@@ -2330,7 +2338,7 @@ client.once('clientReady', async () => {
   // Counts on the panel come straight from the database; re-check every minute so merges, removals, withdrawals and article changes show up too.
   setInterval(() => { for (const cfg of settings.all()) if (cfg.panel_message_id) refreshPanel(cfg.guild_id); }, 60_000).unref?.();
 
-  startTrello(client); // copies game bugs to a Trello board, if TRELLO_* is set
+  startTrello(client, applyTrelloStatus); // game bugs <-> Trello board, if TRELLO_* is set
 
   // Self-update (AUTO_UPDATE=on): look for a newer version every 10 minutes; install it and restart.
   if (process.env.AUTO_UPDATE === 'on') {
@@ -2346,7 +2354,7 @@ export {
   panelPayload, devMenuPayload, reportTypePayload, reportModal, meTooModal, editModal, addEvidenceModal, noteModal, fixedModal,
   faqPayload, faqAnswerPayload, browsePayload, settingsPayload, dupPayload, minePayload, trackPayload, articlesPayload, articleView,
   articleStats, articleModal, commands, timeline, failNote, canManageArticles, isDev, articleMenuPayload, client, failInteraction,
-  handleInteraction, threadWorkDone,
+  handleInteraction, threadWorkDone, applyTrelloStatus,
 };
 
 // A network blip (for example a DNS lookup failing right at startup) must not take the bot down: keep retrying.

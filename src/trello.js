@@ -1,4 +1,5 @@
-// Copies game bugs to a Trello board (optional; free Trello accounts work). One way: Discord -> Trello.
+// Keeps game bugs and a Trello board in step (optional; free Trello accounts work).
+// Discord -> Trello: everything about a bug. Trello -> Discord: only its status, when a person moves or ticks its card.
 // Once a minute the bugs in the database are compared with the cards made for them and only the differences are sent, so
 // merges, splits, withdrawals and erased data are all covered without a hook in every button. Install issues are never sent.
 import { issues, prefs, reports, settings, trelloCards } from './db.js';
@@ -6,6 +7,7 @@ import { PRIORITIES, STATUSES } from './render.js';
 
 const API = 'https://api.trello.com/1';
 const env = (k, fallback = '') => process.env[k]?.trim() || fallback;
+const twoWay = () => env('TRELLO_TWO_WAY').toLowerCase() !== 'off';
 export const trelloEnabled = () => !!(env('TRELLO_KEY') && env('TRELLO_TOKEN') && env('TRELLO_BOARD_ID'));
 
 const OPEN = ['new', 'seen', 'in_progress'];
@@ -87,17 +89,19 @@ async function call(method, path, body) {
   return res.json().catch(() => null);
 }
 
+const CARD_FIELDS = 'name,desc,idList,idLabels,pos,closed,dueComplete';
 async function loadBoard() {
   const { id } = await call('GET', `/boards/${encodeURIComponent(env('TRELLO_BOARD_ID'))}?fields=id`);
   const lists = await call('GET', `/boards/${id}/lists?filter=open&fields=name`);
   const labels = await call('GET', `/boards/${id}/labels?limit=1000&fields=name`);
-  const cards = await call('GET', `/boards/${id}/cards/all?fields=name,desc,idList,idLabels,pos,closed`);
+  const cards = await call('GET', `/boards/${id}/cards/all?fields=${CARD_FIELDS}`);
   const listId = (name) => {
     const l = lists.find((x) => same(x.name, name));
     if (!l) throw new Error(`the Trello board has no list called "${name}" (rename it back, or set TRELLO_LIST_BUGS / _DOING / _DONE)`);
     return l.id;
   };
-  return { cards, labels, listId };
+  const listName = (id) => lists.find((x) => x.id === id)?.name ?? '';
+  return { cards, labels, listId, listName };
 }
 
 /** Where a card goes in its list: the end of its area's section, otherwise the top. */
@@ -122,31 +126,74 @@ async function createCard(board, it) {
   const sent = { name: cardName(it), info: cardInfo(it), status: it.status };
   const card = await call('POST', '/cards', { idList, name: sent.name, desc: sent.info, idLabels: label ? [label.id] : [], pos: position(board, idList, area) });
   trelloCards.save(it, card.id, sent);
+  trelloCards.saw(it.id, card.idList ?? idList, false);
   remember(board, card);
 }
 
 /** Send only what the bot itself changed since last time, so moves, titles and labels edited on Trello are not undone. */
 async function updateCard(board, it, row) {
   const sent = { name: cardName(it), info: cardInfo(it), status: it.status };
-  const card = board.cards.find((c) => c.id === row.card_id) ?? await call('GET', `/cards/${row.card_id}?fields=name,desc,idList,idLabels,pos,closed`);
+  const card = board.cards.find((c) => c.id === row.card_id) ?? await call('GET', `/cards/${row.card_id}?fields=${CARD_FIELDS}`);
   const patch = {};
   if (row.name !== sent.name) patch.name = sent.name;
   if (row.info !== sent.info) { const desc = mergeInfo(card.desc ?? '', sent.info); if (desc !== null) patch.desc = desc; }
   const target = listFor(it.status);
-  if (!row.status || listFor(row.status) !== target) {
-    patch.closed = !target;
-    if (target) {
+  const moving = !row.status || listFor(row.status) !== target;
+  if (moving) {
+    if (card.closed !== !target) patch.closed = !target;
+    if (target && card.idList !== board.listId(target)) { // already there when the move was made on Trello
       patch.idList = board.listId(target);
       patch.pos = position(board, patch.idList, areaOfCard(board, card, it), card.id);
     }
+    if (target && it.status !== 'fixed' && card.dueComplete) patch.dueComplete = false; // reopened: no longer ticked as complete
   }
   if (Object.keys(patch).length) remember(board, await call('PUT', `/cards/${row.card_id}`, patch));
   trelloCards.save(it, row.card_id, sent);
+  if (moving) trelloCards.saw(it.id, patch.idList ?? card.idList, patch.dueComplete ?? card.dueComplete);
 }
 
 async function deleteCard(row) {
   try { if (row.card_id) await call('DELETE', `/cards/${row.card_id}`); } catch (e) { if (e.status !== 404) throw e; } // already gone
   trelloCards.forget(row.issue_id);
+}
+
+// ---------- Trello -> Discord ----------
+/** A move only counts once the card has stayed put this long, because it can message players: a slip can be put back first. */
+let waitMs = 115_000; // just under 2 minutes, so it is the second check after the move and not the third
+export const setTrelloWait = (ms) => { waitMs = ms; };
+const waiting = new Map(); // issue id -> { key, since }
+
+/** The status a person asked for by moving or ticking a card, or null if what they did says nothing about the status. */
+function askedFor(board, row, card, it) {
+  if (card.dueComplete && !row.ticked) return it.status === 'fixed' ? null : 'fixed';
+  if (card.idList === row.list_id) return null;
+  const list = board.listName(card.idList);
+  if (listFor(it.status) && same(listFor(it.status), list)) return null; // the list its status belongs in anyway
+  return ['fixed', 'in_progress', 'seen'].find((s) => same(listFor(s), list)) ?? null; // other lists (To Do, Untested…) mean nothing here
+}
+
+/** Pass on what people did on the board. Archived and deleted cards change nothing. Returns how many issues changed. */
+async function readMoves(board, guild, onMove) {
+  let changed = 0;
+  for (const row of trelloCards.forGuild(guild)) {
+    const it = issues.get(row.issue_id);
+    const card = row.card_id && board.cards.find((c) => c.id === row.card_id);
+    // Changed in Discord as well since the last check: Discord wins, and updateCard puts the card where it belongs.
+    if (!it || !card || card.closed || !row.status || listFor(it.status) !== listFor(row.status)) { waiting.delete(row.issue_id); continue; }
+    const status = row.list_id === null ? null : askedFor(board, row, card, it); // null: never looked at before, so start from here
+    if (!status) {
+      waiting.delete(it.id);
+      if (card.idList !== row.list_id || !!card.dueComplete !== !!row.ticked) trelloCards.saw(it.id, card.idList, card.dueComplete);
+      continue;
+    }
+    const key = `${status} ${card.idList}`;
+    if (waiting.get(it.id)?.key !== key) waiting.set(it.id, { key, since: Date.now() });
+    if (Date.now() - waiting.get(it.id).since < waitMs) continue;
+    waiting.delete(it.id);
+    try { await onMove(it, status); changed++; } catch (e) { console.error(`Trello: could not change the status of issue #${it.id}: ${e.message}`); continue; }
+    trelloCards.saw(it.id, card.idList, card.dueComplete);
+  }
+  return changed;
 }
 
 // ---------- the comparison ----------
@@ -160,20 +207,30 @@ function trelloGuild() {
 }
 
 let running = false;
-/** Bring the board up to date. Returns how many cards were { created, updated, deleted }, or null if off / already running. */
-export async function syncTrello() {
+/**
+ * Bring both sides up to date. `onMove(issue, status)` changes an issue in Discord after a card was moved; without it only the
+ * board is updated. Returns how many cards were { created, updated, deleted } and issues { moved }, or null if off / already running.
+ */
+export async function syncTrello(onMove = null) {
   if (!trelloEnabled() || running) return null;
   running = true;
   try {
-    const done = { created: 0, updated: 0, deleted: 0 };
+    const done = { created: 0, updated: 0, deleted: 0, moved: 0 };
     const guild = trelloGuild();
     if (!guild) return done;
-    const bugs = new Map(issues.list(guild).filter((it) => it.kind === 'bug').map((it) => [it.id, it]));
+    const readBugs = () => new Map(issues.list(guild).filter((it) => it.kind === 'bug').map((it) => [it.id, it]));
+    let bugs = readBugs();
     // Removed issues first (merged, withdrawn, erased, expired), and cards whose text must not survive in Trello's history.
     for (const row of trelloCards.forGuild(guild)) {
       if (bugs.has(row.issue_id) && !row.replace_card) continue;
       await deleteCard(row);
       done.deleted++;
+    }
+    let board = null;
+    if (onMove && twoWay() && trelloCards.forGuild(guild).some((r) => r.card_id)) {
+      board = await loadBoard();
+      done.moved = await readMoves(board, guild, onMove);
+      bugs = readBugs();
     }
     const rows = new Map(trelloCards.forGuild(guild).map((r) => [r.issue_id, r]));
     await learnUsernames([...bugs.values()].filter((it) => (rows.has(it.id) ? rows.get(it.id).card_id : OPEN.includes(it.status))));
@@ -183,8 +240,8 @@ export async function syncTrello() {
       if (!row) return OPEN.includes(it.status);
       return row.card_id && (row.name !== cardName(it) || row.info !== cardInfo(it) || row.status !== it.status);
     });
-    if (!todo.length) return done; // nothing changed: Trello isn't contacted at all
-    const board = await loadBoard();
+    if (!todo.length) return done;
+    board ??= await loadBoard();
     for (const it of todo) {
       const row = rows.get(it.id);
       try {
@@ -200,13 +257,13 @@ export async function syncTrello() {
 
 let lastError = '';
 /** Check once a minute. A problem is logged once, not every minute, and never affects the Discord side. */
-export function startTrello(client) {
+export function startTrello(client, onMove) {
   if (!trelloEnabled()) return;
   setTrelloLookup(async (id) => (await client.users.fetch(id, { force: true })).username);
   const run = async () => {
     try {
-      const r = await syncTrello();
-      if (r && (r.created || r.updated || r.deleted)) console.log(`Trello: ${r.created} card(s) added, ${r.updated} updated, ${r.deleted} removed.`);
+      const r = await syncTrello(onMove);
+      if (r && (r.created || r.updated || r.deleted || r.moved)) console.log(`Trello: ${r.created} card(s) added, ${r.updated} updated, ${r.deleted} removed; ${r.moved} issue(s) changed from Trello.`);
       if (r && lastError) { console.log('Trello: working again.'); lastError = ''; }
     } catch (e) {
       if (e.message !== lastError) console.error(`Trello sync failed (trying again every minute): ${e.message}`);

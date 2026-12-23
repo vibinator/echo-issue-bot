@@ -5,7 +5,7 @@ for (const k of Object.keys(process.env)) if (k.startsWith('TRELLO_') || k === '
 const assert = (await import('node:assert/strict')).default;
 const { db, issues, prefs, reports, settings } = await import('./db.js');
 const { eraseUser, fileReport, mergeIssues } = await import('./service.js');
-const { mergeInfo, setTrelloGap, setTrelloLookup, syncTrello, trelloEnabled } = await import('./trello.js');
+const { mergeInfo, setTrelloGap, setTrelloLookup, setTrelloWait, syncTrello, trelloEnabled } = await import('./trello.js');
 setTrelloGap(0);
 
 const board = {
@@ -51,7 +51,7 @@ Object.assign(process.env, { TRELLO_KEY: 'k', TRELLO_TOKEN: 'SECRET', TRELLO_BOA
 const lag = file('u2', 'Huge lag and high ping rubberbanding everywhere');
 const install = file('u3', 'The installer says unknown sources and the apk download stops', 'install');
 const old = file('u4', 'Goal score on the scoreboard shows the wrong team'); issues.setStatus(old.id, 'fixed', 'dev');
-assert.deepEqual(await syncTrello(), { created: 2, updated: 0, deleted: 0 });
+assert.deepEqual(await syncTrello(), { created: 2, updated: 0, deleted: 0, moved: 0 });
 assert.equal(cardOf(install), undefined, 'install issues are never sent');
 assert.equal(cardOf(old), undefined, 'bugs closed before it was turned on are not added');
 assert.deepEqual(inBugs(), ['━━ BACKEND', '━━ CLIENT', `#${mic.id} My`, '━━ SERVER', `#${lag.id} Huge`, '━━ WEBSITE'], 'cards sit in their section');
@@ -113,6 +113,46 @@ const before = cardOf(gone).id;
 await eraseUser({ channels: { fetch: async () => { throw new Error('none'); } } }, g, 'u-erase'); await syncTrello();
 assert.notEqual(cardOf(gone).id, before); assert.ok(!board.cards.some((c) => c.id === before)); assert.match(cardOf(gone).name, /Details removed/);
 assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username('u-erase'), null, 'and nobody is named any more');
+
+// ---------- Trello -> Discord ----------
+{
+  const moves = [];
+  const onMove = async (it, status) => { moves.push(`#${it.id} ${status}`); issues.setStatus(it.id, status, null, null, true); };
+  const both = () => syncTrello(onMove);
+  const status = (it) => issues.get(it.id).status;
+  const move = (it, list) => { cardOf(it).idList = `L-${list}`; };
+  setTrelloWait(0);
+  const it = file('u20', 'Jetpack thrusters keep firing after I let go of the trigger');
+  await both(); await both();
+  assert.deepEqual(moves, [], 'the bot does not react to its own changes');
+
+  move(it, 'Doing'); await both(); assert.equal(status(it), 'in_progress'); assert.match(cardOf(it).desc, /Status: Being fixed/);
+  move(it, 'To Do - Client'); await both(); assert.equal(status(it), 'in_progress', 'other lists change nothing');
+  move(it, 'Done'); await both(); assert.equal(status(it), 'fixed');
+  cardOf(it).dueComplete = true; await both(); assert.equal(status(it), 'fixed');
+  move(it, 'Discord Logged Bugs'); await both(); assert.equal(status(it), 'seen', 'back to the bugs list reopens'); assert.equal(cardOf(it).dueComplete, false, 'and unticks it');
+  cardOf(it).dueComplete = true; await both(); assert.equal(status(it), 'fixed', 'ticking closes it'); assert.equal(cardOf(it).idList, 'L-Done', 'and the card goes to Done');
+  assert.equal(moves.length, 4);
+  issues.setStatus(it.id, 'new', null); await both();
+  assert.equal(cardOf(it).idList, 'L-Discord Logged Bugs'); assert.equal(cardOf(it).dueComplete, false); await both(); assert.equal(moves.length, 4, 'reopened in Discord stays reopened');
+
+  // archiving, or a move put back in time, changes nothing
+  cardOf(it).closed = true; await both(); assert.equal(status(it), 'new'); cardOf(it).closed = false;
+  setTrelloWait(60_000);
+  move(it, 'Done'); await both(); assert.equal(status(it), 'new', 'not straight away');
+  move(it, 'Discord Logged Bugs'); await both(); setTrelloWait(0); await both(); assert.equal(status(it), 'new', 'put back in time: nothing happened');
+
+  // both sides changed: Discord wins
+  move(it, 'Done'); issues.setStatus(it.id, 'in_progress', 'dev'); await both();
+  assert.equal(status(it), 'in_progress'); assert.equal(cardOf(it).idList, 'L-Doing');
+
+  // cards from the one-way version start from where they are now, so an update never sends a burst of messages
+  move(it, 'Done'); db.prepare('UPDATE trello_cards SET list_id = NULL WHERE issue_id = ?').run(it.id); await both();
+  assert.equal(status(it), 'in_progress'); move(it, 'Doing'); await both();
+
+  process.env.TRELLO_TWO_WAY = 'off'; move(it, 'Done'); await both(); assert.equal(status(it), 'in_progress', 'can be switched off'); delete process.env.TRELLO_TWO_WAY;
+  await both(); assert.equal(status(it), 'fixed');
+}
 
 // a renamed list is reported by name
 board.lists.find((l) => l.name === 'Discord Logged Bugs').name = 'Problems';

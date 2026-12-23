@@ -155,6 +155,9 @@ db.exec(`CREATE TABLE IF NOT EXISTS trello_cards (
   issue_id INTEGER PRIMARY KEY, guild_id TEXT NOT NULL, card_id TEXT NOT NULL, name TEXT, info TEXT, status TEXT, replace_card INTEGER NOT NULL DEFAULT 0
 )`);
 
+addColumn('trello_cards', 'list_id', 'TEXT');   // where the card was, and whether it was ticked, when the bot last looked:
+addColumn('trello_cards', 'ticked', 'INTEGER NOT NULL DEFAULT 0'); // anything different now was done by a person on Trello
+
 // Compiling SQL text costs more than running most of these small queries, so each distinct query is compiled once and reused.
 const statements = new Map();
 function stmt(text) {
@@ -227,9 +230,10 @@ export const issues = {
     }
     return issues.withTextExcluding(guild, without, kind).map((d) => (parts.get(d.id)?.length > 1 ? { ...d, parts: parts.get(d.id) } : d));
   },
-  setStatus: (id, status, userId, fixedVersion) => {
+  /** byDev: a developer did this (also when there is no Discord user to name, as with a card moved on Trello). */
+  setStatus: (id, status, userId, fixedVersion, byDev = !!userId) => {
     stmt('UPDATE issues SET status = ?, handled_by = COALESCE(?, handled_by), updated_at = ?, dev_replied_at = CASE WHEN ? IS NULL THEN dev_replied_at ELSE ? END WHERE id = ?')
-      .run(status, userId, now(), userId, now(), id);
+      .run(status, userId, now(), byDev ? 1 : null, now(), id);
     if (status === 'fixed') {
       stmt('UPDATE issues SET fixed_at = ?, fixed_version = COALESCE(?, fixed_version) WHERE id = ?')
         .run(now(), fixedVersion || null, id);
@@ -279,6 +283,7 @@ export const trelloCards = {
     `INSERT INTO trello_cards (issue_id, guild_id, card_id, name, info, status) VALUES (?, ?, ?, ?, ?, ?)
      ON CONFLICT(issue_id) DO UPDATE SET card_id = excluded.card_id, name = excluded.name, info = excluded.info, status = excluded.status`
   ).run(issue.id, issue.guild_id, cardId, name, info, status),
+  saw: (issueId, listId, ticked) => stmt('UPDATE trello_cards SET list_id = ?, ticked = ? WHERE issue_id = ?').run(listId, ticked ? 1 : 0, issueId),
   /** Delete the card and start a new one: Trello keeps old titles in a card's history, so erased text needs a fresh card. */
   replace: (issueId) => stmt('UPDATE trello_cards SET replace_card = 1 WHERE issue_id = ? AND card_id != \'\'').run(issueId),
   forget: (issueId) => stmt('DELETE FROM trello_cards WHERE issue_id = ?').run(issueId),
