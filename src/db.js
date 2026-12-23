@@ -149,6 +149,11 @@ addColumn('issues', 'thread_archived', 'INTEGER NOT NULL DEFAULT 0'); // 1 = the
 addColumn('settings', 'threads_backfilled', 'INTEGER NOT NULL DEFAULT 0'); // 1 = the one-time "threads for existing open issues" has been run
 addColumn('settings', 'retention_days', 'INTEGER NOT NULL DEFAULT 0'); // 0 = keep closed issues until deleted by hand
 
+// The Trello card made for each bug, with what was last sent, so only real changes go out. card_id '' = deleted on Trello by a person.
+db.exec(`CREATE TABLE IF NOT EXISTS trello_cards (
+  issue_id INTEGER PRIMARY KEY, guild_id TEXT NOT NULL, card_id TEXT NOT NULL, name TEXT, info TEXT, status TEXT, replace_card INTEGER NOT NULL DEFAULT 0
+)`);
+
 // Compiling SQL text costs more than running most of these small queries, so each distinct query is compiled once and reused.
 const statements = new Map();
 function stmt(text) {
@@ -254,6 +259,18 @@ export const issues = {
     stmt('DELETE FROM issue_seen WHERE issue_id = ?').run(id);
     stmt('DELETE FROM issues WHERE id = ?').run(id);
   },
+};
+
+export const trelloCards = {
+  get: (issueId) => stmt('SELECT * FROM trello_cards WHERE issue_id = ?').get(issueId),
+  forGuild: (guild) => stmt('SELECT * FROM trello_cards WHERE guild_id = ?').all(guild),
+  save: (issue, cardId, { name = null, info = null, status = null }) => stmt(
+    `INSERT INTO trello_cards (issue_id, guild_id, card_id, name, info, status) VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(issue_id) DO UPDATE SET card_id = excluded.card_id, name = excluded.name, info = excluded.info, status = excluded.status`
+  ).run(issue.id, issue.guild_id, cardId, name, info, status),
+  /** Delete the card and start a new one: Trello keeps old titles in a card's history, so erased text needs a fresh card. */
+  replace: (issueId) => stmt('UPDATE trello_cards SET replace_card = 1 WHERE issue_id = ? AND card_id != \'\'').run(issueId),
+  forget: (issueId) => stmt('DELETE FROM trello_cards WHERE issue_id = ?').run(issueId),
 };
 
 export const evidence = {

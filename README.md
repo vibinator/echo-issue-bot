@@ -37,6 +37,20 @@ There are three roles. **Knowledge article editors** (optional: `/setup article_
 ## Automatic
 New-issue alerts – posted inside the issue's developer thread when it has one, otherwise in the hub (pings the developer role only for crashes/high priority and reopened issues) · the panel's Developer button turns red with a count of issues needing attention · weekly digest · hourly backup of everything (newest 168 kept) · report cooldown · regressions reopen Fixed issues · optional retention (`/setup retention_days:365` deletes closed issues with no activity for a year).
 
+## Trello (optional)
+Copies **game bugs** to a Trello board; **install issues are never sent**. It works on Trello's free plan and is off until all three settings below are filled in.
+
+1. At https://trello.com/apps/admin press **New** and create an app in your workspace, then open **Trello Auth** and press **Generate a new API key**. That is `TRELLO_KEY`.
+2. Open this address with your key in it, press **Allow**, and copy the token it shows. That is `TRELLO_TOKEN`. Keep it secret: it can read and change everything your Trello account can.
+   `https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&name=Echo%20issue%20bot&key=YOUR_KEY`
+3. `TRELLO_BOARD_ID` is the code in the board's address (`trello.com/b/<this>/...`). Put all three in `.env` (or the YAML) and restart.
+
+**What goes where.** New and Seen go to **Bugs**, Being fixed to **Doing**, Fixed to **Done**; Can't reproduce and Won't fix archive the card. Other list names: `TRELLO_LIST_BUGS`, `TRELLO_LIST_DOING`, `TRELLO_LIST_DONE`. In Bugs, a card goes under its section card (such as "CLIENT BUGS") when there is one, and gets the Client, Servers or Backend label as a first guess from the category. Bugs that were already closed are not added.
+
+**One way.** The bot checks for changes every minute and only sends what changed in Discord. Moving or editing a card on Trello doesn't change the issue in Discord, and stays as it is until that same thing changes in Discord. A card deleted on Trello is not brought back. When an issue is merged away, withdrawn or erased, its card is deleted **with any comments on it**.
+
+**What is sent:** the issue number, title, status, priority, category, number of players affected and fixed version. Reports, names, user IDs, developer notes and attachments are not. The title comes from the player's own words, so everyone who can see the board can read it. If the bot is in several servers, set `TRELLO_GUILD_ID` to the one to copy.
+
 ## Docker (QNAP Container Station etc.)
 `docker-compose.yml` builds the image from this folder. To deploy from YAML only, use `node:24-alpine` with a `command` that downloads this repository's tarball, installs and starts it (see the project history); mount a folder on `/app/data` to keep the database. If the container can't resolve `discord.com`, add `dns: [1.1.1.1, 8.8.8.8]` or `network_mode: host`.
 

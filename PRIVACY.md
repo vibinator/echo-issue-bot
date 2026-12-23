@@ -1,6 +1,6 @@
 # Privacy Policy – Echo VR Issue Tracker (Discord bot)
 
-_Last updated: 2026-11-06. This is a template written for a community-run bot; the person or team running the bot is the "operator" and should replace the contact details below and check it matches how they run the bot. It is not legal advice._
+_Last updated: 2026-12-23. This is a template written for a community-run bot; the person or team running the bot is the "operator" and should replace the contact details below and check it matches how they run the bot. It is not legal advice._
 
 ## Who is responsible
 The bot is run by the operator of the Discord server it is installed in (the "server"). Contact the operator through the server's developers/moderators, or at: **[add an email or contact link here]**. The bot is community software. It is not made, run or endorsed by Discord.
@@ -24,7 +24,9 @@ The bot does **not** read general messages in the server. It only receives the f
 ## How the data is used
 Only to run the issue tracker: group similar reports (word-similarity run locally), suggest known fixes, show developers a board and weekly summary, show you the progress of your reports, and **send you a direct message when an issue you reported or follow changes status or gets a developer note**. You can turn those DMs off (My issues → Turn DMs off). The bot sends no advertising and no unrelated messages.
 
-The data is **not sold, shared with third parties, used for advertising, or used to train AI models**. No third-party analytics are used.
+The data is **not sold, used for advertising, or used to train AI models**, and is not shared with third parties except as described next. No third-party analytics are used.
+
+**Trello (only if the operator turned it on).** Game bugs, but not install issues, are copied to the developers' board on Trello, a service run by Atlassian: the issue's number, **title (taken from the first report's text)**, status, priority, category, number of players affected and fixed version. Your name, user ID, full report and attachments are not sent. Anyone who can see that board can see this. When your data is deleted, a card whose title came from your report is deleted too, normally within a few minutes.
 
 ## Who can see it
 - Anyone in the server who opens **Known issues** from the control panel can see an issue's title (taken from the first line of the first report), the text of each report, your name, and *how many* attachments it has.
