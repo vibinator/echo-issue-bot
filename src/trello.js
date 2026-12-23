@@ -31,11 +31,11 @@ const loggerOf = (it) => { const id = reports.earliest(it.id)?.user_id; return i
 function loggedBy(it) {
   const id = loggerOf(it);
   const name = id && prefs.username(id)?.replaceAll('`', '');
-  return id ? [`Logged by: ${name ? `\`${name}\` (Discord ID ${id})` : `Discord ID ${id}`}`] : [];
+  return name ? [`Logged by: \`${name}\``] : [];
 }
 let lookUpUsername = async () => null; // set by startTrello
 export const setTrelloLookup = (fn) => { lookUpUsername = fn; };
-const nextLook = new Map(); // user id -> when to ask Discord again: daily, in case they changed it, or after 5 minutes if it failed (the card shows the ID until then)
+const nextLook = new Map(); // user id -> when to ask Discord again: daily, in case they changed it, or after 5 minutes if it failed (the card has no "Logged by" line until then)
 async function learnUsernames(list) {
   for (const it of list) {
     const id = loggerOf(it);
