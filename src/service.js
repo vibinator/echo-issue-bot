@@ -1,5 +1,5 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
-import { articles, db, decisions, events, evidence, issues, prefs, reports, seen, settings, trelloCards, watchers } from './db.js';
+import { articles, db, decisions, events, evidence, issues, prefs, replies, reports, seen, settings, trelloCards, watchers } from './db.js';
 import { refreshBoard } from './board.js';
 import { kindOfFile, kindOfLink, linkName } from './evidence.js';
 import { readStored, removeReportFiles, saveFromUrl } from './evidenceStore.js';
@@ -126,7 +126,7 @@ function relocate(r, cur, to, actorId, detail) {
     events.add(to.id, 'reopened', r.user_id, to.fixed_version ? `was fixed in ${to.fixed_version}` : null);
   } else issues.touch(to.id);
   events.add(to.id, 'rematched', actorId, detail);
-  if (fromDeleted) issues.delete(cur.id);
+  if (fromDeleted) { replies.moveAll(cur.id, to.id); issues.delete(cur.id); }
   return { fromDeleted, reopened };
 }
 
@@ -215,6 +215,7 @@ export function mergeIssues(fromId, intoId) {
   reports.moveAll(fromId, intoId);
   evidence.moveAll(fromId, intoId);
   watchers.moveAll(fromId, intoId);
+  replies.moveAll(fromId, intoId);
   events.moveAll(fromId, intoId);
   events.add(intoId, 'merged', null, `#${fromId} merged into this issue`);
   issues.touch(intoId);
@@ -806,6 +807,7 @@ export async function eraseUser(client, guildId, userId) {
   // A proposed (unpublished) knowledge article copies text from the reports on its issue: drop those drafts too.
   for (const id of affected) { const a = articles.forIssue(id); if (a?.draft) articles.delete(a.id); }
   for (const id of trelloCards.withWordsOf(guildId, userId)) trelloCards.replace(id); // every card their words were ever on, also if the report has moved since
+  replies.removeUser(guildId, userId);
   watchers.removeUser(guildId, userId);
   events.clearActor(userId);
   prefs.delete(userId);

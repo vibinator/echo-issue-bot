@@ -3,7 +3,7 @@
 // renames the card) and replies to players (a comment that starts with !reply).
 // Once a minute the bugs in the database are compared with the cards made for them and only the differences are sent, so
 // merges, splits, withdrawals and erased data are all covered without a hook in every button. Install issues are never sent.
-import { events, evidence, issues, prefs, reports, settings, trelloCards } from './db.js';
+import { events, evidence, issues, prefs, replies, reports, settings, trelloCards } from './db.js';
 import { PRIORITIES, STATUSES } from './render.js';
 
 const API = 'https://api.trello.com/1';
@@ -267,6 +267,32 @@ export function replyIn(comment) {
   return m && m[1].replace(/\[([^\]]+)\]\((\S+?)(?:\s+"[^"]*")?\)/g, (_, text, url) => (text === url ? url : `${text} (${url})`)) // Trello writes links its own way
     .replace(/\\([\\`*_{}[\]()#+\-.!>~|])/g, '$1').trim();
 }
+/** What a player answered in Discord, as a comment on the card. Only the first reporter is named, like everywhere on the board. */
+function answerComment(it, r) {
+  const name = r.user_id === loggerOf(it) && prefs.username(r.user_id)?.replaceAll('`', '');
+  const who = name ? `\`${name}\`` : 'A player';
+  const others = it.reporters - (reports.hasUser(it.id, r.user_id) ? 1 : 0);
+  const head = {
+    reply: `💬 **${who} replied:**`,
+    closed: `✅ **${who} closed this bug:** it is solved for them.`,
+    solved: `👍 **${who} says it is solved for them.** It stays open for the other ${others === 1 ? 'player' : `${others} players`}.`,
+  }[r.kind];
+  const words = r.text.replaceAll('@', '@\u200b').split(/\r?\n/).map((l) => `> ${l}`).join('\n'); // or a player could notify everyone on the board with "@board"
+  return [head, ...(r.text ? [words] : []), ...(r.kind === 'reply' && twoWay() ? ['To answer, write a comment that starts with `!reply`.'] : [])].join('\n\n');
+}
+async function passOnAnswers(guild) {
+  let sent = 0;
+  for (const r of replies.forTrello(guild)) {
+    try { await call('POST', `/cards/${r.card_id}/actions/comments?text=${encodeURIComponent(answerComment(issues.list(guild).find((x) => x.id === r.issue_id), r))}`); sent++; } catch (e) {
+      if (![400, 404, 414].includes(e.status)) throw e; // those won't go better next time (the card was deleted, for example)
+      console.error(`Trello: could not put a player's answer on issue #${r.issue_id}: ${e.message}`);
+    }
+    trelloCards.told(r.issue_id, [r.user_id]);
+    replies.onTrello(r.id);
+  }
+  return sent;
+}
+
 const REPLY_MAX = 900; // the same as in Discord
 /** Pass on comments that start with !reply, each one once: it is marked as read before it is sent, because twice is worse than having to repeat it. */
 async function readReplies(board, guild, onReply) {
@@ -310,13 +336,13 @@ let running = false;
 /**
  * Bring both sides up to date. What people did on the board is passed on to `onMove(issue, status)`, `onRename(issue, title)` and
  * `onReply(issue, text)` (returns the comment to answer with); without them only the board is updated.
- * Returns how many cards were { created, updated, deleted }, issues { moved, renamed } and messages { replied }, or null if off / already running.
+ * Returns how many cards were { created, updated, deleted }, issues { moved, renamed }, messages to players { replied } and { answers } from them, or null if off / already running.
  */
 export async function syncTrello({ onMove, onRename, onReply } = {}) {
   if (!trelloEnabled() || running) return null;
   running = true;
   try {
-    const done = { created: 0, updated: 0, deleted: 0, moved: 0, renamed: 0, replied: 0 };
+    const done = { created: 0, updated: 0, deleted: 0, moved: 0, renamed: 0, replied: 0, answers: 0 };
     const guild = trelloGuild();
     if (!guild) return done;
     const readBugs = () => new Map(issues.list(guild).filter((it) => it.kind === 'bug').map((it) => [it.id, it]));
@@ -354,6 +380,7 @@ export async function syncTrello({ onMove, onRename, onReply } = {}) {
         trelloCards.save(it, '', {}); // someone deleted this card on Trello: respect that, don't bring it back
       }
     }
+    done.answers = await passOnAnswers(guild);
     if (replyError) throw replyError;
     return done;
   } finally { running = false; }
@@ -367,7 +394,7 @@ export async function checkTrello(handlers) {
   try {
     const r = await syncTrello(handlers);
     if (!r) return;
-    if (Object.values(r).some(Boolean)) console.log(`Trello: ${r.created} card(s) added, ${r.updated} updated, ${r.deleted} removed; from Trello: ${r.moved} issue(s) moved, ${r.renamed} renamed, ${r.replied} repl${r.replied === 1 ? 'y' : 'ies'} sent.`);
+    if (Object.values(r).some(Boolean)) console.log(`Trello: ${r.created} card(s) added, ${r.updated} updated, ${r.deleted} removed; from Trello: ${r.moved} issue(s) moved, ${r.renamed} renamed, ${r.replied} repl${r.replied === 1 ? 'y' : 'ies'} sent; ${r.answers} answer(s) from players.`);
     if (trouble) console.log('Trello: working again.');
     trouble = null;
   } catch (e) {

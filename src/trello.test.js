@@ -3,7 +3,7 @@ process.env.EMBEDDINGS = 'off';
 process.env.DB_PATH = ':memory:';
 for (const k of Object.keys(process.env)) if (k.startsWith('TRELLO_') || k === 'GUILD_ID') delete process.env[k];
 const assert = (await import('node:assert/strict')).default;
-const { db, issues, prefs, reports, settings, events, evidence, trelloCards } = await import('./db.js');
+const { db, issues, prefs, replies, reports, settings, events, evidence, trelloCards } = await import('./db.js');
 const { eraseUser, fileReport, mergeIssues } = await import('./service.js');
 const { mergeInfo, setTrelloGap, setTrelloLookup, setTrelloWait, syncTrello, trelloEnabled, replyIn, checkTrello, trelloTrouble } = await import('./trello.js');
 setTrelloGap(0);
@@ -36,7 +36,7 @@ globalThis.fetch = async (url, { method, headers, body }) => {
     const since = Date.parse(u.searchParams.get('since') ?? 0);
     return reply(200, comments.filter((a) => Date.parse(a.date) >= since).reverse().slice(0, +u.searchParams.get('limit')));
   }
-  if (method === 'POST' && p.endsWith('/actions/comments')) { comment(p.split('/')[2], u.searchParams.get('text')); return reply(200, {}); }
+  if (method === 'POST' && p.endsWith('/actions/comments')) { assert.ok(u.search.length < 6000); comment(p.split('/')[2], u.searchParams.get('text')); return reply(200, {}); }
   if (method === 'POST') { const c = { id: `C${++n}`, closed: false, ...data, pos: place(data.pos, data.idList) }; board.cards.push(c); return reply(200, c); }
   const c = board.cards.find((x) => x.id === p.split('/')[2]);
   if (!c) return reply(404);
@@ -59,7 +59,7 @@ Object.assign(process.env, { TRELLO_KEY: 'k', TRELLO_TOKEN: 'SECRET', TRELLO_BOA
 const lag = file('u2', 'Huge lag and high ping rubberbanding everywhere');
 const install = file('u3', 'The installer says unknown sources and the apk download stops', 'install');
 const old = file('u4', 'Goal score on the scoreboard shows the wrong team'); issues.setStatus(old.id, 'fixed', 'dev');
-assert.deepEqual(await syncTrello(), { created: 2, updated: 0, deleted: 0, moved: 0, renamed: 0, replied: 0 });
+assert.deepEqual(await syncTrello(), { created: 2, updated: 0, deleted: 0, moved: 0, renamed: 0, replied: 0, answers: 0 });
 assert.equal(cardOf(install), undefined, 'install issues are never sent');
 assert.equal(cardOf(old), undefined, 'bugs closed before it was turned on are not added');
 assert.deepEqual(inBugs(), ['━━ BACKEND', '━━ CLIENT', `#${mic.id} My`, '━━ SERVER', `#${lag.id} Huge`, '━━ WEBSITE'], 'cards sit in their section');
@@ -234,6 +234,22 @@ assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username
   db.prepare('UPDATE settings SET trello_since = NULL').run(); comment(card.id, '!reply from before the update'); await all(); await all(); assert.equal(replies.length, 1, 'old comments are not sent');
   const late = file('u41', 'Scoreboard font is unreadable from the bench'); failComments = true; await assert.rejects(all(), /500/); failComments = false;
   assert.ok(cardOf(late), 'cards are still updated when comments cannot be read');
+}
+
+// ---------- players' answers become comments ----------
+{
+  const it = file('u60', 'Disc launcher stand is missing its handle'); await syncTrello();
+  const on = () => comments.filter((c) => c.data.card.id === cardOf(it)?.id).map((c) => c.data.text);
+  replies.add(it.id, 'u60', 'reply', 'Yes @board\nstill there'); assert.equal((await syncTrello()).answers, 1); await syncTrello();
+  assert.equal(on().length, 1, 'once'); assert.match(on()[0], /^💬 \*\*`name_u60` replied:\*\*\n\n> Yes @\u200bboard\n> still there\n\nTo answer, .*!reply/); assert.equal(replyIn(on()[0]), null, 'and is never taken for a reply to players');
+  reports.add(it.id, 'u61', 'me too', null, null); replies.add(it.id, 'u61', 'solved', ''); await syncTrello();
+  assert.match(on()[1], /A player says it is solved for them\.\*\* It stays open for the other player\./); assert.ok(!on()[1].includes('u61'));
+  replies.add(it.id, 'u60', 'closed', 'New update'); issues.setStatus(it.id, 'fixed', null); await syncTrello();
+  assert.match(on()[2], /closed this bug[^]*> New update/); assert.equal(cardOf(it).idList, 'L-Done');
+  const old = cardOf(it).id; await eraseUser({ channels: { fetch: async () => { throw new Error('none'); } } }, g, 'u61'); await syncTrello();
+  assert.notEqual(cardOf(it).id, old, 'erasing removes the comment with the card');
+  replies.add(it.id, 'u60', 'reply', 'lost'); const id = cardOf(it).id; failWith = 404; const error = console.error; console.error = () => {}; await syncTrello(); console.error = error; failWith = 0;
+  assert.equal(replies.forTrello(g).length, 0, 'one that Trello refuses does not hold up the rest'); assert.equal(cardOf(it).id, id);
 }
 
 // ---------- the warning in the Developer menu ----------

@@ -25,7 +25,7 @@ export function privacyPayload(devRoleId, retentionDays) {
       '',
       '**Who can see it:** anyone in the server who opens **Known issues** can see the issue title, the text of its reports and your name. **Your attachments and links are visible only to you (the person who sent the report) and the developers**, and the bot checks that each time they are opened. Text in screenshots is read by the bot itself, on its own server (never sent to an outside service), to suggest known fixes; that text is stored with the screenshot, is visible only to you and the developers, and is deleted with it. Developers also see a CSV export that includes user IDs.',
       '',
-      ...(trelloEnabled() ? ['**Trello:** game bugs (not install issues) are copied to the developers\' Trello board: the title, status, category, number of players, **what players wrote (with headset and version)**, and **the Discord username and user ID of whoever reported it first**. Not attachments or links.', ''] : []),
+      ...(trelloEnabled() ? ['**Trello:** game bugs (not install issues) are copied to the developers\' Trello board: the title, status, category, number of players, **what players wrote (with headset and version) and answered**, and **the Discord username and user ID of whoever reported it first**. Not attachments or links.', ''] : []),
       `**Not done:** no selling${trelloEnabled() ? '' : ' or sharing'}, no ads, no third-party analytics, no AI training. Matching uses simple word similarity run on our own server.`,
       '',
       `**How long:** until you erase it or developers delete it${retentionDays ? `; closed issues are deleted automatically after **${retentionDays} days** without activity` : ''}.`,

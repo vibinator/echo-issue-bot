@@ -4,7 +4,7 @@ import {
   StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { semanticScores, warmEmbeddings } from './embed.js';
-import { articles, restoreArticles, db, decisions, events, evidence, issues, kbStats, prefs, reports, restoredFrom, seen, settings, summary, trelloCards, watchers, wasSeen } from './db.js';
+import { articles, restoreArticles, db, decisions, events, evidence, issues, kbStats, prefs, replies, reports, restoredFrom, seen, settings, summary, trelloCards, watchers, wasSeen } from './db.js';
 import { erasePayload, privacyPayload, termsPayload, PRIVACY_URL, TERMS_URL } from './legal.js';
 import { CATEGORIES, INSTALL_CATEGORY } from './categories.js';
 import { PRIORITIES, STATUSES, person, renderIssue } from './render.js';
@@ -749,21 +749,70 @@ async function applyTrelloReply(issue, text) {
   await syncMessage(client, fresh, settings.get(issue.guild_id)?.channel_id);
   queueThreadWork(issue.id, () => talkSay(client, fresh, `💬 Someone on Trello replied to the players: ${trunc(text, 900)}`));
   refreshPanel(issue.guild_id);
-  const sent = await notifyReporters(client, fresh, noteDm(fresh, text));
+  const sent = await notifyReporters(client, fresh, noteDm(fresh, text), null, noteButtons(fresh));
   return `✅ ${sent ? `Sent to ${sent} player${sent === 1 ? '' : 's'}` : 'Saved, but nobody was messaged (their messages are off or closed)'}. It is also shown on the issue in Discord.`;
 }
 const noteDm = (issue, text) => `💬 The developers left a note on **#${issue.id} – ${trunc(issue.title, 120)}**:\n${trunc(text, 900).split('\n').map((l) => `> ${l}`).join('\n')}`;
 
-// ---------- "is it fixed for you?" (buttons in a private message, so there is no server or member here) ----------
+// ---------- buttons in the bot's private messages (there is no server or member here) ----------
+/** Under a message from the developers: answer it, or say it is solved. */
+const canClose = (issue) => ['new', 'in_progress'].includes(issue.status);
+const noteButtons = (issue, solved = canClose(issue)) => [row(
+  btn(`dmre:${issue.id}`, 'Reply', '💬', ButtonStyle.Primary),
+  ...(solved ? [btn(`dmcl:${issue.id}`, reports.stats(issue.id).users > 1 ? "It's solved for me" : "It's solved – close it", '✅')] : []),
+)];
+const ANSWER_MAX = 500;
+const replyModal = (issue) => new ModalBuilder().setCustomId(`dmre:${issue.id}`).setTitle(`Reply to the developers · #${issue.id}`).addLabelComponents(
+  labelled('Your reply', lText('text', { style: TextInputStyle.Paragraph, max: ANSWER_MAX, required: true, min: 2 }), 'Only the developers can read this.'));
+const solvedModal = (issue, others) => new ModalBuilder().setCustomId(`dmcl:${issue.id}`).setTitle(`${others ? 'Solved for me' : 'Close this bug'} · #${issue.id}`).addLabelComponents(
+  labelled('What solved it? (optional)', lText('text', { style: TextInputStyle.Paragraph, max: ANSWER_MAX, placeholder: 'e.g. reinstalling, the latest update' }),
+    others ? 'Other players still have this problem, so the bug stays open for them.' : 'Press Submit to close the bug.'));
+const lastAnswer = new Map(); // user id -> when, so nobody can flood the developers
+async function answerNote(i, issue) {
+  const others = reports.forIssue(issue.id).some((r) => r.user_id !== i.user.id) || !reports.hasUser(issue.id, i.user.id); // someone who only follows it can't close it
+  const closing = id0(i) === 'dmcl';
+  const said = (line, components) => ({ content: trunc(`${trunc(i.message?.content ?? '', 1250)}\n\n${line}`, 2000), components });
+  if (closing && !canClose(issue)) return i.update(said(`_This is already closed (**${STATUSES[issue.status]?.label}**)._`, noteButtons(issue)));
+  if (i.isButton()) return i.showModal(closing ? solvedModal(issue, others) : replyModal(issue));
+  const text = i.fields.getTextInputValue('text').trim();
+  if (!closing) {
+    if (Date.now() - (lastAnswer.get(i.user.id) ?? 0) < 20_000) return i.reply({ content: `⏳ One moment – please wait a few seconds between replies. Yours was not sent:\n> ${text.replace(/\n/g, '\n> ')}`, flags: EPH });
+    lastAnswer.set(i.user.id, Date.now());
+  }
+  await i.deferUpdate();
+  const close = closing && !others;
+  replies.add(issue.id, i.user.id, close ? 'closed' : closing ? 'solved' : 'reply', text); // Trello gets it with the next check
+  if (close) {
+    issues.setStatus(issue.id, 'fixed', null);
+    events.add(issue.id, 'status', i.user.id, `${STATUSES[issue.status]?.label} → ${STATUSES.fixed.label} (closed by the player who reported it)`);
+    const following = watchers.forIssue(issue.id).filter((id) => id !== i.user.id);
+    if (following.length) notifyReporters(client, issues.get(issue.id), `✅ **#${issue.id} – ${trunc(issue.title, 120)}** was closed by the player who reported it: it is solved for them.`, following).catch(() => {});
+  } else if (closing) events.add(issue.id, 'solved', i.user.id, null);
+  else issues.touch(issue.id);
+  const fresh = issues.get(issue.id);
+  await syncMessage(client, fresh, settings.get(issue.guild_id)?.channel_id);
+  afterAnswer(i, issue.id, async () => {
+    await talkReport(client, fresh, { label: close ? '✅ **Closed by the player, solved for them**:' : closing ? '👍 **Solved for this player**:' : '💬 **Reply from a player**:', userId: i.user.id, text });
+    await syncTalkThread(client, fresh);
+    if (close) await proposeArticle(fresh, null);
+  });
+  refreshPanel(issue.guild_id);
+  const quoted = text ? `\n> ${text.replace(/\n/g, '\n> ')}` : '';
+  if (close) return i.editReply(said(`✅ **Thanks – the bug is closed.** If it comes back, report it again.${quoted}`, []));
+  return i.editReply(closing ? said(`👍 **Thanks, the developers know it's solved for you.** It stays open for the other players.${quoted}`, noteButtons(issue, false)) : said(`↩️ **You replied:**${quoted}`, noteButtons(fresh)));
+}
+
+// ---- "is it fixed for you?" ----
 const fixedButtons = (issue) => [row(btn(`dmok:${issue.id}`, 'Yes, it\'s fixed', '👍', ButtonStyle.Success), btn(`dmno:${issue.id}`, 'Still broken', '⚠️'))];
 const stillBrokenModal = (issue) => new ModalBuilder().setCustomId(`dmno:${issue.id}`).setTitle(`Still broken · #${issue.id}`).addLabelComponents(
   labelled('What still goes wrong? (optional)', lText('text', { style: TextInputStyle.Paragraph, max: 1000 }), 'The issue is opened again and the developers are told.'),
   labelled('Your version number (optional)', lText('version', { max: 60, placeholder: issue.fixed_version ? `The fix is in ${issue.fixed_version}`.slice(0, 100) : 'e.g. 0.13.14' })));
-async function answerFixed(i) {
+async function answerDm(i) {
   const issue = issues.get(idOf(i));
   // the message stays, with the outcome under it and without the buttons
   const done = (line) => ({ content: `${trunc(i.message?.content ?? '', 1700)}\n\n${line}`, components: [] });
   if (!issue || !(reports.hasUser(issue.id, i.user.id) || watchers.has(issue.id, i.user.id))) return i.update(done('_This issue is no longer available._'));
+  if (['dmre', 'dmcl'].includes(id0(i))) return answerNote(i, issue);
   if (issue.status !== 'fixed') return i.update(done(CLOSED.has(issue.status) ? `_The developers have since changed this to **${STATUSES[issue.status].label}**._` : '👍 Thanks! This issue is already open again, so the developers know.'));
   if (id0(i) === 'dmok') {
     events.add(issue.id, 'confirmed', i.user.id, null);
@@ -990,7 +1039,7 @@ function confirmRemovePayload(issue, report) {
 
 const EVENT_LABEL = {
   created: '🆕 Reported', status: '🔄 Status', priority: '⚑ Priority', owner: '🙌 Owner',
-  merged: '🔀 Merged', article: '📚 Article', reopened: '⚠️ Reopened', confirmed: '👍 Fix confirmed by a player', rematched: '🔁 Report moved', edited: '✏️ Edited',
+  merged: '🔀 Merged', article: '📚 Article', reopened: '⚠️ Reopened', confirmed: '👍 Fix confirmed by a player', solved: '👍 Solved for a player', rematched: '🔁 Report moved', edited: '✏️ Edited',
 };
 function timeline(issueId, showActors, limit = 8) {
   const evs = events.forIssue(issueId, limit);
@@ -1076,6 +1125,7 @@ const addEvidenceModal = (report) => new ModalBuilder().setCustomId(`addevr:${re
 async function dropReport(i, issue, report) {
   await purgeEvidence(client, report.id);
   reports.delete(report.id);
+  if (!reports.hasUser(issue.id, report.user_id)) replies.removeFrom(issue.id, report.user_id);
   if (reports.stats(issue.id).total === 0) {
     issues.delete(issue.id);
     await removeMessage(client, issue);
@@ -1301,8 +1351,8 @@ async function handleInteraction(i) {
 
 async function answerInteraction(i) {
   try {
-    if (!i.guildId) { // used in a private message: only the buttons under "now fixed" work there
-      if (/^dm(ok|no):\d+$/.test(i.customId ?? '')) return await answerFixed(i);
+    if (!i.guildId) { // used in a private message: only the buttons under the bot's own messages work there
+      if (/^dm(ok|no|re|cl):\d+$/.test(i.customId ?? '')) return await answerDm(i);
       if (i.isRepliable?.() ?? true) await i.reply({ content: 'This only works inside a server, not in private messages.', flags: EPH });
       return;
     }
@@ -1776,7 +1826,7 @@ async function answerInteraction(i) {
       issues.setNote(issue.id, noteText, i.user.id);
       await syncMessage(client, issues.get(issue.id), trackerChannel(i));
       if (noteChanged) { // a note is a reply too: tell the players, not only when the status moves
-        notifyReporters(client, issues.get(issue.id), noteDm(issue, noteText)).catch(() => {});
+        notifyReporters(client, issues.get(issue.id), noteDm(issue, noteText), null, noteButtons(issues.get(issue.id))).catch(() => {});
         refreshPanel(i.guildId);
       }
       if (noteChanged) await talkSay(client, issue, `💬 <@${i.user.id}> left a note (players were messaged): ${trunc(noteText, 900)}`);
@@ -2359,6 +2409,7 @@ client.once('clientReady', async () => {
     for (const cfg of settings.all()) refreshPanel(cfg.guild_id); // issues go quiet with time, so the count can change without any click
     try { const f = maybeBackup(); if (f) console.log(`Backup written: ${f}`); } catch (e) { console.error('Backup failed:', e.message); }
     for (const [k, v] of heldReports) if (v.exp < Date.now()) heldReports.delete(k);
+    for (const [k, t] of lastAnswer) if (Date.now() - t > 60_000) lastAnswer.delete(k);
     for (const [k, t] of statSeen) if (t < Date.now()) statSeen.delete(k);
   };
   setTimeout(tick, 30_000);
@@ -2393,7 +2444,7 @@ export {
   panelPayload, devMenuPayload, reportModal, meTooModal, editModal, addEvidenceModal, noteModal, fixedModal,
   browsePayload, settingsPayload, dupPayload, minePayload, trackPayload, articlesPayload, articleView,
   articleStats, articleModal, commands, timeline, failNote, canManageArticles, isDev, articleMenuPayload, client, failInteraction,
-  handleInteraction, threadWorkDone, applyTrelloStatus, applyTrelloTitle, applyTrelloReply, quickFixPayload, installPayload, searchModal, stillBrokenModal,
+  handleInteraction, threadWorkDone, applyTrelloStatus, applyTrelloTitle, applyTrelloReply, quickFixPayload, installPayload, searchModal, stillBrokenModal, replyModal, solvedModal,
 };
 
 // A network blip (for example a DNS lookup failing right at startup) must not take the bot down: keep retrying.

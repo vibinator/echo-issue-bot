@@ -1,7 +1,7 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder, StringSelectMenuBuilder,
 } from 'discord.js';
-import { articles, evidence, issues, prefs, reports, watchers } from './db.js';
+import { articles, evidence, issues, prefs, replies, reports, watchers } from './db.js';
 import { relatedIssues } from './related.js';
 import { trunc } from './text.js';
 
@@ -94,6 +94,8 @@ ${trunc(linked.body, 500)}${linked.link ? `
 🔗 ${linked.link}` : ''}`, 1024) });
   }
   if (issue.dev_note) embed.addFields({ name: '💬 Note from the developers', value: trunc(issue.dev_note, 1024) });
+  const answer = viewer?.dev && replies.latest(issue.id); // written to the developers, so other players don't see it
+  if (answer?.text) embed.addFields({ name: '↩️ Latest answer from a player', value: trunc(`${person(answer.user_id, issue.guild_id)}: ${answer.text}`, 1024) });
   if (issue.handled_by) embed.setFooter({ text: 'Last updated by a developer' });
 
   const statusMenu = new StringSelectMenuBuilder().setCustomId(`status:${issue.id}`).setPlaceholder('Change status (developers only)')

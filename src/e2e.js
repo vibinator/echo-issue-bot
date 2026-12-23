@@ -1014,6 +1014,48 @@ console.log('12c. fixed? / still broken');
   r = await inDm(alice, dm, 'report');
   check(/only works inside a server/.test(textOf(r.out.payload)), 'other buttons still do not work in private messages');
 
+  console.log('12c2. answering a developers\' message in private');
+  {
+    const own = fileReport({ guildId: 'G', userId: 'alice', threshold: 0.99, text: 'Gravity gun beam points sideways in the arcade corner' }).issue;
+    const note = async (issue, text) => { sim.dms.length = 0; await ui.applyTrelloReply(db.issues.get(issue.id), text); const d = sim.dms.find((x) => x.to === 'alice'); return { payload: d.payload, ephemeral: false, id: 'DM2' }; };
+    const status = (issue) => db.issues.get(issue.id).status;
+    let m = await note(own, 'Which hand is it?');
+    check(labelsOf(m.payload).join() === "Reply,It's solved – close it", 'a message from the developers can be answered or the bug closed');
+    let a = await inDm(alice, m, `dmre:${own.id}`);
+    check(a.out.modal, 'Reply opens a form');
+    a = await inDm(alice, m, `dmre:${own.id}`, { text: 'The left hand\nonly' });
+    check(/You replied/.test(textOf(a.out.payload)) && /> only/.test(textOf(a.out.payload)) && /Which hand/.test(textOf(a.out.payload)) && labelsOf(a.out.payload).includes('Reply'), 'the reply is shown under the question, and they can reply again');
+    check(db.replies.latest(own.id)?.text === 'The left hand\nonly' && db.reports.forIssue(own.id).length === 1, 'it is kept as an answer, not as another report');
+    check(/Latest answer from a player/.test(JSON.stringify(cardOf(own.id, { dev: true, userId: 'dev' }).payload)) && !/left hand/.test(JSON.stringify(cardOf(own.id, { dev: false, report: true, userId: 'bob' }).payload)) && !/left hand/.test(JSON.stringify(cardOf(own.id).payload)), 'developers see it on the issue, other players do not');
+    a = await inDm(alice, m, `dmre:${own.id}`, { text: 'and another thing' });
+    check(/was not sent/.test(textOf(a.out.payload)) && /another thing/.test(textOf(a.out.payload)), 'answers cannot be sent in a flood, and the text is not lost');
+    a = await inDm(carol, m, `dmcl:${own.id}`, { text: 'mine now' });
+    check(status(own) === 'new' && db.replies.latest(own.id).user_id === 'alice', 'a stranger can neither close nor answer');
+    db.watchers.add(own.id, 'bob');
+    a = await inDm(bob, m, `dmcl:${own.id}`, { text: '' });
+    check(status(own) === 'new' && /stays open/.test(textOf(a.out.payload)), 'someone who only follows it cannot close it');
+    a = await inDm(alice, m, `dmcl:${own.id}`);
+    check(/close the bug/.test(JSON.stringify(a.out.modal)), 'closing asks first'); check(status(own) === 'new', '…and nothing has changed yet');
+    sim.dms.length = 0;
+    a = await inDm(alice, m, `dmcl:${own.id}`, { text: 'Reinstalling helped' });
+    await new Promise((res) => setTimeout(res, 20));
+    check(status(own) === 'fixed' && /bug is closed/.test(textOf(a.out.payload)) && !buttonsOf(a.out.payload).length && a.i.responses[0].type === 'deferUpdate', 'the only reporter can close it');
+    check(!sim.dms.some((d) => d.to === 'alice') && sim.dms.some((d) => d.to === 'bob' && /closed by the player/.test(d.content)), 'they are not messaged about their own action; followers are');
+    check(!db.issues.get(own.id).handled_by, 'and it does not say a developer did it');
+    a = await inDm(alice, m, `dmcl:${own.id}`);
+    check(!a.out.modal && /already closed/.test(textOf(a.out.payload)), 'an old button says it is already closed');
+
+    db.issues.setStatus(own.id, 'new', null); db.reports.add(own.id, 'carol', 'I have this too', null, null);
+    m = await note(own, 'Better now?');
+    check(labelsOf(m.payload).includes("It's solved for me"), 'with more players the button says it is only for them');
+    a = await inDm(alice, m, `dmcl:${own.id}`, { text: '' });
+    check(status(own) === 'new' && db.replies.latest(own.id).kind === 'solved' && /other players/.test(textOf(a.out.payload)) && labelsOf(a.out.payload).join() === 'Reply', 'it stays open for the others');
+    const { eraseUser } = await import('./service.js');
+    db.replies.add(own.id, 'carol', 'reply', 'carol words'); await eraseUser(client, 'G', 'carol');
+    check(!db.db.prepare("SELECT 1 FROM replies WHERE user_id = 'carol'").get() && db.db.prepare("SELECT 1 FROM replies WHERE user_id = 'alice'").get(), 'erasing your data removes your answers only');
+    db.issues.setStatus(own.id, 'wont_fix', 'dev');
+  }
+
   console.log('12d. search, Trello handlers');
   r = await press(alice, panelScreen, 'browse');
   check(labelsOf(r.out.payload).includes('Search'), 'Known issues has a search button');

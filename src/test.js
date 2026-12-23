@@ -681,7 +681,7 @@ const sampleIssue = issues.list('g5')[0];
 const sampleReport = R.forIssue(sampleIssue.id)[0];
 const screens = {
   panel: ui.panelPayload(), devMenu: ui.devMenuPayload(), install: ui.installPayload(),
-  report: ui.reportModal(), reportFilled: ui.reportModal('prefilled text'), search: ui.searchModal('open|-|-', 'mic'), stillBroken: ui.stillBrokenModal(sampleIssue),
+  report: ui.reportModal(), reportFilled: ui.reportModal('prefilled text'), search: ui.searchModal('open|-|-', 'mic'), stillBroken: ui.stillBrokenModal(sampleIssue), dmReply: ui.replyModal(sampleIssue), dmClose: ui.solvedModal(sampleIssue, false), dmSolved: ui.solvedModal(sampleIssue, true),
   fixes: ui.quickFixPayload([1, 2, 3].map((n) => ({ id: `a:${n}`, title: 'T'.repeat(300), fix: 'x'.repeat(5000), source: 'Server knowledge base' }))),
   meToo: ui.meTooModal(sampleIssue), edit: ui.editModal(sampleReport), addEvidence: ui.addEvidenceModal(sampleReport), note: ui.noteModal(sampleIssue), fixed: ui.fixedModal(sampleIssue),
   browseSearch: ui.browsePayload(fi, { s: 'cannot_reproduce', c: 'Matchmaking / Lobby', o: 'unassigned', p: 0, q: 'w'.repeat(40) }), browse: ui.browsePayload(fi, { s: 'open', c: '-', o: '-', p: 0 }),

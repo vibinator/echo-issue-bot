@@ -135,6 +135,9 @@ addColumn('user_prefs', 'display_name', 'TEXT'); // no longer used (it was one n
 db.exec('UPDATE user_prefs SET display_name = NULL WHERE display_name IS NOT NULL');
 // A name is remembered per server (the nickname they use THERE) and only for people who report or take issues.
 db.exec('CREATE TABLE IF NOT EXISTS user_names (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (guild_id, user_id))');
+// what players answer to a developers' message. kind: reply | closed (they closed the bug) | solved (only for them, others still have it)
+db.exec(`CREATE TABLE IF NOT EXISTS replies (id INTEGER PRIMARY KEY AUTOINCREMENT, issue_id INTEGER NOT NULL, user_id TEXT NOT NULL, kind TEXT NOT NULL,
+  text TEXT NOT NULL, created_at INTEGER NOT NULL, on_trello INTEGER NOT NULL DEFAULT 0)`);
 db.exec('CREATE TABLE IF NOT EXISTS trello_told (issue_id INTEGER NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (issue_id, user_id))');
 db.exec('CREATE TABLE IF NOT EXISTS user_handles (user_id TEXT PRIMARY KEY, username TEXT NOT NULL)'); // Discord usernames, only of people named on a Trello card
 db.exec('CREATE TABLE IF NOT EXISTS issue_seen (issue_id INTEGER NOT NULL, user_id TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (issue_id, user_id))');
@@ -257,7 +260,8 @@ export const issues = {
   /** Open issues where a player wrote or edited a report after the developers' last reply (so it is waiting on them again). */
   followUps: (guild) => stmt(
     `SELECT i.id FROM issues i WHERE i.guild_id = ? AND i.status IN ('in_progress', 'cannot_reproduce') AND i.dev_replied_at IS NOT NULL
-     AND (SELECT MAX(MAX(r.created_at, COALESCE(r.edited_at, 0))) FROM reports r WHERE r.issue_id = i.id) > i.dev_replied_at`
+     AND MAX((SELECT MAX(MAX(r.created_at, COALESCE(r.edited_at, 0))) FROM reports r WHERE r.issue_id = i.id),
+       COALESCE((SELECT MAX(created_at) FROM replies WHERE issue_id = i.id AND kind = 'reply'), 0)) > i.dev_replied_at`
   ).all(guild).map((r) => r.id),
   setMessage: (id, channel, message) => stmt('UPDATE issues SET channel_id = ?, message_id = ? WHERE id = ?').run(channel, message, id),
   setTitle: (id, title) => stmt('UPDATE issues SET title = ? WHERE id = ?').run(title, id),
@@ -280,8 +284,20 @@ export const issues = {
     stmt('DELETE FROM watchers WHERE issue_id = ?').run(id);
     stmt('DELETE FROM events WHERE issue_id = ?').run(id);
     stmt('DELETE FROM issue_seen WHERE issue_id = ?').run(id);
+    stmt('DELETE FROM replies WHERE issue_id = ?').run(id);
     stmt('DELETE FROM issues WHERE id = ?').run(id);
   },
+};
+
+export const replies = {
+  add: (issueId, userId, kind, text) => stmt('INSERT INTO replies (issue_id, user_id, kind, text, created_at) VALUES (?, ?, ?, ?, ?)').run(issueId, userId, kind, text, now()),
+  latest: (issueId) => stmt('SELECT * FROM replies WHERE issue_id = ? ORDER BY id DESC LIMIT 1').get(issueId),
+  /** Not yet put on their Trello card, oldest first. */
+  forTrello: (guild) => stmt("SELECT r.*, c.card_id FROM replies r JOIN trello_cards c ON c.issue_id = r.issue_id WHERE c.guild_id = ? AND c.card_id != '' AND r.on_trello = 0 ORDER BY r.id").all(guild),
+  onTrello: (id) => stmt('UPDATE replies SET on_trello = 1 WHERE id = ?').run(id),
+  moveAll: (from, to) => stmt('UPDATE replies SET issue_id = ? WHERE issue_id = ?').run(to, from),
+  removeFrom: (issueId, userId) => stmt('DELETE FROM replies WHERE issue_id = ? AND user_id = ?').run(issueId, userId),
+  removeUser: (guild, userId) => stmt('DELETE FROM replies WHERE user_id = ? AND issue_id IN (SELECT id FROM issues WHERE guild_id = ?)').run(userId, guild),
 };
 
 export const trelloCards = {
