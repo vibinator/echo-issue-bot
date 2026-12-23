@@ -35,14 +35,14 @@ function loggedBy(it) {
 }
 let lookUpUsername = async () => null; // set by startTrello
 export const setTrelloLookup = (fn) => { lookUpUsername = fn; };
-const lookedUp = new Map(); // user id -> when; one that can't be found is tried again after an hour, and the card shows the ID until then
+const nextLook = new Map(); // user id -> when to ask Discord again: daily, in case they changed it, or after 5 minutes if it failed (the card shows the ID until then)
 async function learnUsernames(list) {
   for (const it of list) {
     const id = loggerOf(it);
-    if (!id || prefs.username(id) || Date.now() - (lookedUp.get(id) ?? 0) < 3600_000) continue;
-    lookedUp.set(id, Date.now());
+    if (!id || Date.now() < (nextLook.get(id) ?? 0)) continue;
     const name = await lookUpUsername(id).catch(() => null);
-    if (name && loggerOf(it) === id) prefs.setUsername(id, name); // checked again: they may have erased their data meanwhile
+    nextLook.set(id, Date.now() + (name ? 864e5 : 300_000));
+    if (name && name !== prefs.username(id) && loggerOf(it) === id) prefs.setUsername(id, name); // checked again: they may have erased their data meanwhile
   }
 }
 
@@ -259,7 +259,7 @@ let lastError = '';
 /** Check once a minute. A problem is logged once, not every minute, and never affects the Discord side. */
 export function startTrello(client, onMove) {
   if (!trelloEnabled()) return;
-  setTrelloLookup(async (id) => (await client.users.fetch(id)).username);
+  setTrelloLookup(async (id) => (await client.users.fetch(id, { force: true })).username);
   const run = async () => {
     try {
       const r = await syncTrello(onMove);
