@@ -102,6 +102,7 @@ async function vectorsFor(id, lines) {
   return vecs;
 }
 
+const issueLines = (d) => [...new Set([d.title, ...d.texts.slice(0, 8).map((t) => t.slice(0, 300))].map((l) => l.trim()).filter((l) => l.length >= 3))];
 const ISSUE_WAIT_MS = 4000; // the player is waiting for their confirmation: after this, words alone decide (the rest is ready next time)
 const MAX_ISSUES = 300;     // the newest ones
 /**
@@ -118,7 +119,7 @@ export async function issueMeaning(guildId, text, issueDocs) {
     for (const key of vecCache.keys()) if (key.startsWith(prefix) && !known.has(key)) vecCache.delete(key); // nothing is kept of removed issues
     const qv = await embedOne(text.trim());
     for (const d of docs) {
-      const lines = [...new Set([d.title, ...d.texts.slice(0, 8).map((t) => t.slice(0, 300))].map((l) => l.trim()).filter((l) => l.length >= 3))];
+      const lines = issueLines(d);
       if (lines.length) out.set(d.id, Math.max(...(await vectorsFor(prefix + d.id, lines)).map((v) => dot(v, qv))));
     }
     return out;
@@ -127,6 +128,32 @@ export async function issueMeaning(guildId, text, issueDocs) {
   try {
     return await Promise.race([work(), new Promise((res) => { timer = setTimeout(() => res(new Map()), ISSUE_WAIT_MS); })]);
   } catch (e) { console.warn('Meaning-based matching failed for one request:', e.message); return new Map(); } finally { clearTimeout(timer); }
+}
+
+/**
+ * Pairs of issues that mean much the same: [{ a, b, meaning: cosine }], a < b, closest first. Same documents as issueMeaning, plus their
+ * `kind` (only issues of one kind are compared). null when the model isn't ready.
+ */
+export async function issuePairs(guildId, issueDocs, min) {
+  if (!embedder) { warmEmbeddings(); return null; }
+  try {
+    const all = [];
+    for (const d of issueDocs.slice(0, MAX_ISSUES)) {
+      const lines = issueLines(d);
+      if (lines.length) all.push({ id: d.id, kind: d.kind, vecs: (await vectorsFor(`i:${guildId}:${d.id}`, lines)).slice(0, 4) }); // the title and the first few reports are enough
+    }
+    const pairs = [];
+    for (let x = 0; x < all.length; x++) {
+      if (x % 20 === 19) await new Promise(setImmediate); // let clicks be answered in between
+      for (let y = x + 1; y < all.length; y++) {
+        if (all[x].kind !== all[y].kind) continue;
+        let best = 0;
+        for (const v of all[x].vecs) for (const w of all[y].vecs) best = Math.max(best, dot(v, w));
+        if (best >= min) pairs.push({ a: Math.min(all[x].id, all[y].id), b: Math.max(all[x].id, all[y].id), meaning: best });
+      }
+    }
+    return pairs.sort((p, q) => q.meaning - p.meaning);
+  } catch (e) { console.warn('Comparing issues by meaning failed:', e.message); return null; }
 }
 
 /**

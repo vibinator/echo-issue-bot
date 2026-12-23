@@ -53,8 +53,8 @@ export function renderIssue(issue, { back, viewer } = {}) {
     .addFields(
       { name: 'Status', value: `${st.emoji} ${st.label}${issue.status === 'fixed' && issue.fixed_version ? ` in \`${issue.fixed_version}\`` : ''}`, inline: true },
       { name: 'Priority', value: `${pr.emoji} ${pr.label}`, inline: true },
-      { name: 'Type', value: issue.kind === 'install' ? '🔧 Install issue' : '🐞 Bug in game', inline: true },
-      { name: 'Category', value: issue.category, inline: true },
+      { name: 'Type', value: issue.kind === 'install' ? '🔧 Install issue' : '🐞 Bug', inline: true },
+      { name: 'Category', value: `${reports.area(issue.id) ? `${reports.area(issue.id)} · ` : ''}${issue.category}`, inline: true },
       { name: 'Reported by', value: reporterText(issue.id, stats, issue.guild_id), inline: true },
       { name: "Who's on it", value: issue.owner_id ? person(issue.owner_id, issue.guild_id) : '_Nobody yet_', inline: true },
       { name: 'Players affected', value: `${stats.users} (${stats.total} report${stats.total === 1 ? '' : 's'})`, inline: true },

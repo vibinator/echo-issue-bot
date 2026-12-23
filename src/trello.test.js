@@ -3,9 +3,9 @@ process.env.EMBEDDINGS = 'off';
 process.env.DB_PATH = ':memory:';
 for (const k of Object.keys(process.env)) if (k.startsWith('TRELLO_') || k === 'GUILD_ID') delete process.env[k];
 const assert = (await import('node:assert/strict')).default;
-const { db, issues, prefs, reports, settings } = await import('./db.js');
+const { db, issues, prefs, reports, settings, events, evidence, trelloCards } = await import('./db.js');
 const { eraseUser, fileReport, mergeIssues } = await import('./service.js');
-const { mergeInfo, setTrelloGap, setTrelloLookup, setTrelloWait, syncTrello, trelloEnabled } = await import('./trello.js');
+const { mergeInfo, setTrelloGap, setTrelloLookup, setTrelloWait, syncTrello, trelloEnabled, replyIn, checkTrello, trelloTrouble } = await import('./trello.js');
 setTrelloGap(0);
 
 const board = {
@@ -13,7 +13,9 @@ const board = {
   labels: ['Servers', 'Backend', 'Client', 'Website'].map((name) => ({ id: `B-${name}`, name })),
   cards: ['BACKEND', 'CLIENT', 'SERVER', 'WEBSITE'].map((n, i) => ({ id: `S-${n}`, name: `━━ ${n} BUGS ━━`, desc: '', idList: 'L-Discord Logged Bugs', idLabels: [], pos: (i + 1) * 1000, closed: false })),
 };
-let calls = []; let failWith = 0; let n = 0;
+let calls = []; let failWith = 0; let failComments = false; let n = 0;
+const comments = []; let clock = Date.parse('2026-01-01');
+const comment = (cardId, text) => comments.push({ date: new Date(clock += 1000).toISOString(), data: { text, card: { id: cardId } } });
 const place = (pos, idList) => {
   const all = board.cards.filter((c) => c.idList === idList).map((c) => c.pos);
   return typeof pos === 'number' ? pos : pos === 'top' ? Math.min(1000, ...all) / 2 : Math.max(0, ...all) + 1000;
@@ -29,6 +31,12 @@ globalThis.fetch = async (url, { method, headers, body }) => {
   if (p === '/boards/full/lists') return reply(200, board.lists);
   if (p === '/boards/full/labels') return reply(200, board.labels);
   if (p === '/boards/full/cards/all') return reply(200, board.cards);
+  if (p === '/boards/full/actions') {
+    if (failComments) return reply(500);
+    const since = Date.parse(u.searchParams.get('since') ?? 0);
+    return reply(200, comments.filter((a) => Date.parse(a.date) >= since).reverse().slice(0, +u.searchParams.get('limit')));
+  }
+  if (method === 'POST' && p.endsWith('/actions/comments')) { comment(p.split('/')[2], u.searchParams.get('text')); return reply(200, {}); }
   if (method === 'POST') { const c = { id: `C${++n}`, closed: false, ...data, pos: place(data.pos, data.idList) }; board.cards.push(c); return reply(200, c); }
   const c = board.cards.find((x) => x.id === p.split('/')[2]);
   if (!c) return reply(404);
@@ -51,13 +59,13 @@ Object.assign(process.env, { TRELLO_KEY: 'k', TRELLO_TOKEN: 'SECRET', TRELLO_BOA
 const lag = file('u2', 'Huge lag and high ping rubberbanding everywhere');
 const install = file('u3', 'The installer says unknown sources and the apk download stops', 'install');
 const old = file('u4', 'Goal score on the scoreboard shows the wrong team'); issues.setStatus(old.id, 'fixed', 'dev');
-assert.deepEqual(await syncTrello(), { created: 2, updated: 0, deleted: 0, moved: 0 });
+assert.deepEqual(await syncTrello(), { created: 2, updated: 0, deleted: 0, moved: 0, renamed: 0, replied: 0 });
 assert.equal(cardOf(install), undefined, 'install issues are never sent');
 assert.equal(cardOf(old), undefined, 'bugs closed before it was turned on are not added');
 assert.deepEqual(inBugs(), ['━━ BACKEND', '━━ CLIENT', `#${mic.id} My`, '━━ SERVER', `#${lag.id} Huge`, '━━ WEBSITE'], 'cards sit in their section');
 assert.deepEqual(cardOf(mic).idLabels, ['B-Client']); assert.deepEqual(cardOf(lag).idLabels, ['B-Servers']);
 const sent = JSON.stringify(calls);
-for (const secret of ['Zanzibar', 'u3', 'unknown sources']) assert.ok(!sent.includes(secret), `${secret} is not sent`);
+for (const secret of ['u3', 'unknown sources']) assert.ok(!sent.includes(secret), `${secret} is not sent`);
 
 calls = [];
 await syncTrello();
@@ -118,7 +126,7 @@ assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username
 {
   const moves = [];
   const onMove = async (it, status) => { moves.push(`#${it.id} ${status}`); issues.setStatus(it.id, status, null, null, true); };
-  const both = () => syncTrello(onMove);
+  const both = () => syncTrello({ onMove });
   const status = (it) => issues.get(it.id).status;
   const move = (it, list) => { cardOf(it).idList = `L-${list}`; };
   setTrelloWait(0);
@@ -152,6 +160,88 @@ assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username
 
   process.env.TRELLO_TWO_WAY = 'off'; move(it, 'Done'); await both(); assert.equal(status(it), 'in_progress', 'can be switched off'); delete process.env.TRELLO_TWO_WAY;
   await both(); assert.equal(status(it), 'fixed');
+}
+
+// ---------- the full report on the card ----------
+{
+  const it = fileReport({ guildId: g, userId: 'u30', text: 'Tablet map is blank\nref g1-1-1\nsecond line', platform: 'Quest 3', version: '0.13', area: 'Website' }).issue;
+  await syncTrello();
+  const d = () => cardOf(it).desc;
+  assert.match(d(), /First report:\*\* Quest 3 · version: 0\.13\n> Tablet map is blank\n> ref g1-1-1\n> second line/);
+  assert.deepEqual(cardOf(it).idLabels, ['B-Website'], 'the label is what the player picked');
+  const second = reports.add(it.id, 'u31', 'mine is blank since Tuesday', null, null);
+  evidence.add({ issue_id: it.id, report_id: second, user_id: 'u31', kind: 'link', name: 'x', url: 'https://private.example/x' });
+  await syncTrello();
+  assert.match(d(), /Report 2:\*\* 1 attachment[^\n]*\n> mine is blank since Tuesday/);
+  assert.ok(!d().includes('private.example') && !d().includes('u31'), 'no links, and only the first reporter is named');
+
+  // very long: shown in part, never refused by Trello
+  cardOf(it).desc = `${'n'.repeat(9000)}\n${d()}`;
+  for (let k = 0; k < 12; k++) reports.add(it.id, `v${k}`, `${k} ${'long '.repeat(190)}`, null, null);
+  await syncTrello(); assert.ok(d().length <= 16_000); assert.match(d(), /First report/); assert.match(d(), /…and \d+ more in Discord/);
+  await syncTrello(); calls = []; await syncTrello(); assert.equal(calls.length, 0, 'and it is not sent again every minute');
+  for (const r of reports.forIssue(it.id)) if (r.user_id.startsWith('v')) reports.delete(r.id);
+
+  // the second reporter erases their data: a fresh card without their words, keeping what developers did to it
+  await syncTrello();
+  const { info } = db.prepare('SELECT info FROM trello_cards WHERE issue_id = ?').get(it.id);
+  Object.assign(cardOf(it), { idList: 'L-To Do - Client', idLabels: ['B-Servers'], desc: `Our notes\n${info}\nmore notes` });
+  const old = cardOf(it).id;
+  await eraseUser({ channels: { fetch: async () => { throw new Error('none'); } } }, g, 'u31'); await syncTrello();
+  assert.notEqual(cardOf(it).id, old); assert.ok(!board.cards.some((c) => c.id === old)); assert.ok(!d().includes('Tuesday'));
+  assert.match(d(), /^Our notes\n[^]*\nmore notes$/); assert.deepEqual(cardOf(it).idLabels, ['B-Servers']); assert.equal(cardOf(it).idList, 'L-To Do - Client');
+
+  // words that moved to another issue are still in the first card's history: erasing replaces that card as well
+  const moved = reports.add(it.id, 'u32', 'my words were here', null, null); await syncTrello();
+  const other = file('u33', 'Podium music plays twice after winning'); reports.move(moved, other.id); await syncTrello();
+  const [c1, c2] = [cardOf(it).id, cardOf(other).id];
+  await eraseUser({ channels: { fetch: async () => { throw new Error('none'); } } }, g, 'u32'); await syncTrello();
+  assert.notEqual(cardOf(it).id, c1); assert.notEqual(cardOf(other).id, c2);
+
+  // a fixed issue keeps its card when that has to be replaced, and shows who confirmed the fix
+  issues.setStatus(it.id, 'fixed', 'dev'); events.add(it.id, 'status', 'dev', 'x'); events.add(it.id, 'confirmed', 'u30', null); await syncTrello();
+  assert.match(d(), /confirmed the fix: 1/); trelloCards.replace(it.id); await syncTrello(); assert.equal(cardOf(it).idList, 'L-Done');
+}
+
+// ---------- renaming and replying from Trello ----------
+{
+  const renamed = []; const replies = []; let failReply = false;
+  const all = () => syncTrello({
+    onMove: async () => {}, onRename: async (it, title) => { renamed.push(title); issues.setTitle(it.id, title); },
+    onReply: async (it, text) => { if (failReply) throw new Error('no'); replies.push(`#${it.id} ${text}`); return '✅ Sent to 1 player.'; },
+  });
+  const it = file('u40', 'Hello so I run an old quest and the lobby clock is wrong');
+  await all(); const card = cardOf(it);
+  card.name = 'Lobby clock shows the wrong time'; await all();
+  assert.equal(issues.get(it.id).title, 'Lobby clock shows the wrong time'); assert.equal(card.name, `#${it.id} Lobby clock shows the wrong time`, 'the number is put back');
+  await all(); assert.equal(renamed.length, 1);
+  card.name = `#${it.id} `; await all(); assert.equal(renamed.length, 1, 'an empty name changes nothing'); card.name = `#${it.id} Lobby clock shows the wrong time`;
+  card.name = `#${it.id} from Trello`; issues.setTitle(it.id, 'from Discord'); await all(); assert.equal(card.name, `#${it.id} from Discord`, 'both changed: Discord wins'); assert.equal(renamed.length, 1);
+
+  assert.equal(replyIn('!reply hi'), 'hi'); assert.equal(replyIn('!Reply: a\nb'), 'a\nb'); assert.equal(replyIn('please !reply'), null); assert.equal(replyIn('!replying'), null); assert.equal(replyIn('!reply'), '');
+  assert.equal(replyIn('!reply see [https://a.b/c](https://a.b/c "smartCard") and [notes](https://d.e) \\_ok\\_'), 'see https://a.b/c and notes (https://d.e) _ok_');
+  const last = () => comments.at(-1).data.text;
+  comment(card.id, 'just a note'); comment('unknown', '!reply nobody'); await all(); assert.deepEqual(replies, []);
+  comment(card.id, '!reply Fixed in the next update'); await all(); await all();
+  assert.deepEqual(replies, [`#${it.id} Fixed in the next update`], 'sent once'); assert.match(last(), /Sent to 1 player/);
+  comment(card.id, '!reply'); await all(); assert.match(last(), /write your message/);
+  comment(card.id, `!reply ${'x'.repeat(901)}`); await all(); assert.match(last(), /limit is 900/); assert.equal(replies.length, 1);
+  failReply = true; const error = console.error; console.error = () => {}; comment(card.id, '!reply oops'); await all(); console.error = error; failReply = false;
+  await all(); assert.match(last(), /Something went wrong/); assert.equal(replies.length, 1, 'a failed one is not repeated by itself');
+  db.prepare('UPDATE settings SET trello_since = NULL').run(); comment(card.id, '!reply from before the update'); await all(); await all(); assert.equal(replies.length, 1, 'old comments are not sent');
+  const late = file('u41', 'Scoreboard font is unreadable from the bench'); failComments = true; await assert.rejects(all(), /500/); failComments = false;
+  assert.ok(cardOf(late), 'cards are still updated when comments cannot be read');
+}
+
+// ---------- the warning in the Developer menu ----------
+{
+  const error = console.error; const log = console.log; let lines = 0; console.error = () => { lines++; }; console.log = () => {};
+  const real = Date.now; let ahead = 0; Date.now = () => real() + ahead;
+  file('u50', 'Vending machine makes no sound when used'); failWith = 401;
+  await checkTrello({}); assert.equal(trelloTrouble(), null, 'a hiccup is not reported'); ahead = 301_000; await checkTrello({});
+  assert.match(trelloTrouble().error, /key or token was refused/); assert.ok(!trelloTrouble().error.includes('SECRET')); assert.equal(lines, 1, 'logged once');
+  failWith = 0; await checkTrello({}); assert.equal(trelloTrouble(), null, 'gone once it works again');
+  Date.now = real; console.error = error; console.log = log;
 }
 
 // a renamed list is reported by name

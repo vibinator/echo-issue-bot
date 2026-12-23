@@ -5,7 +5,7 @@ import { kindOfFile, kindOfLink, linkName } from './evidence.js';
 import { readStored, removeReportFiles, saveFromUrl } from './evidenceStore.js';
 import { readImageText } from './ocr.js';
 import { rankSimilar, similarPairs } from './similarity.js';
-import { issueMeaning } from './embed.js';
+import { issueMeaning, issuePairs } from './embed.js';
 import { detectCategory, INSTALL_CATEGORY } from './categories.js';
 import { renderIssue, STATUSES } from './render.js';
 import { trunc } from './text.js';
@@ -27,10 +27,18 @@ export const makeTitle = (text) => {
 /** Crashes start at High priority; developers adjust from there. */
 const priorityFor = (category) => (category === 'Crash / Freeze' ? 'high' : 'normal');
 
-/** The reporter picks "Install issue" or "Bug in game"; install issues all share one category. */
+/** What a player can say is affected. The names are also the labels and sections on the Trello board. */
+export const AREAS = {
+  Client: { label: 'The game itself (Client)', emoji: '🎮', description: 'Graphics, sound, controls, menus, crashes' },
+  Servers: { label: 'Servers', emoji: '📡', description: 'Lag, high ping, getting disconnected' },
+  Backend: { label: 'Backend', emoji: '⚙️', description: 'Login, matchmaking, parties, friends' },
+  Website: { label: 'Website', emoji: '🌐', description: 'Something wrong on echovrce.com' },
+};
+
+/** Everything reported now is a bug; install issues are from before they were answered with links to the guides, and share one category. */
 export const KINDS = {
   install: { label: 'Install issue', emoji: '🔧' },
-  bug: { label: 'Bug in game', emoji: '🐞' },
+  bug: { label: 'Bug', emoji: '🐞' },
 };
 const categoryFor = (text, kind) => (kind === 'install' ? INSTALL_CATEGORY : detectCategory(text, [INSTALL_CATEGORY]));
 
@@ -38,13 +46,13 @@ const categoryFor = (text, kind) => (kind === 'install' ? INSTALL_CATEGORY : det
  * File a report. Attaches it to the most similar existing issue when similar enough,
  * otherwise opens a new issue. Returns { issue, reportId, created, reopened, fixedVersion, score }.
  */
-export function fileReport({ guildId, userId, text, platform, version, kind = 'bug', threshold = MATCH_THRESHOLD }) {
+export function fileReport({ guildId, userId, text, platform, version, area, kind = 'bug', threshold = MATCH_THRESHOLD }) {
   // Only compare with issues of the same type: an install problem is never merged into a game bug.
   const best = rankSimilar(text, issues.forMatching(guildId, kind))[0];
 
   if (best && best.score >= threshold) {
     const issue = issues.get(best.id);
-    const reportId = reports.add(issue.id, userId, text, platform, version);
+    const reportId = reports.add(issue.id, userId, text, platform, version, area);
     // A "fixed" issue that gets new reports is a possible regression.
     const reopened = issue.status === 'fixed';
     if (reopened) {
@@ -56,7 +64,7 @@ export function fileReport({ guildId, userId, text, platform, version, kind = 'b
 
   const category = categoryFor(text, kind);
   const id = issues.create(guildId, makeTitle(text), category, priorityFor(category), kind);
-  const reportId = reports.add(id, userId, text, platform, version);
+  const reportId = reports.add(id, userId, text, platform, version, area);
   events.add(id, 'created', userId, `${KINDS[kind]?.label ?? kind} · ${category}`);
   return { issue: issues.get(id), reportId, created: true, reopened: false, fixedVersion: null, score: best?.score ?? 0 };
 }
@@ -235,14 +243,37 @@ export function duplicatePairs(guildId, floor = 0.12) {
   dupCache.set(guildId, { sig, pairs });
   return pairs;
 }
+const isClosed = (it) => ['fixed', 'wont_fix', 'cannot_reproduce'].includes(it?.status);
 function computeDuplicatePairs(guildId, floor) {
-  const closed = new Set(['fixed', 'wont_fix', 'cannot_reproduce']);
-  const status = new Map(issues.list(guildId).map((it) => [it.id, it.status]));
+  const byId = new Map(issues.list(guildId).map((it) => [it.id, it]));
   return similarPairs(issues.withText(guildId).sort((x, y) => y.id - x.id).slice(0, DUP_MAX_ISSUES), floor)
     .map((p) => (p.a < p.b ? p : { a: p.b, b: p.a, score: p.score }))
     .filter((p) => !decisions.has(guildId, p.a, p.b))
-    .filter((p) => !(closed.has(status.get(p.a)) && closed.has(status.get(p.b))))
+    .filter((p) => !(isClosed(byId.get(p.a)) && isClosed(byId.get(p.b))))
     .slice(0, 500); // the review shows one pair at a time, best first – no need to hold thousands
+}
+
+/** Two issues that mean the same can share hardly a word ("can't find a game" / "queue never ends"). A person decides, so this may be generous:
+ * on 55 made-up issues with 46 true pairs, words alone found 19 (and 25 wrong ones); with meaning it is 33 (and 30 wrong ones). */
+const DUP_MEANING_MIN = 0.45;
+const meaningPairs = new Map(); // guild -> { sig, pairs }
+/** What developers review: pairs alike in words (score) or in meaning (meaning), likeliest first. Automatic merging uses words only. */
+export async function duplicateReview(guildId) {
+  const pairs = new Map(duplicatePairs(guildId).map((p) => [`${p.a}-${p.b}`, p]));
+  const sig = dupSignature(guildId);
+  let close = meaningPairs.get(guildId)?.sig === sig ? meaningPairs.get(guildId).pairs : null;
+  if (!close) {
+    const list = issues.list(guildId);
+    const kind = new Map(list.map((it) => [it.id, it.kind]));
+    close = await issuePairs(guildId, meaningDocs(list, issues.forMatching(guildId)).map((d) => ({ ...d, kind: kind.get(d.id) })), DUP_MEANING_MIN);
+    if (close) meaningPairs.set(guildId, { sig, pairs: close });
+  }
+  for (const p of close ?? []) {
+    const a = issues.get(p.a); const b = issues.get(p.b);
+    if (!a || !b || decisions.has(guildId, p.a, p.b) || (isClosed(a) && isClosed(b))) continue;
+    pairs.set(`${p.a}-${p.b}`, { score: 0, ...pairs.get(`${p.a}-${p.b}`), ...p });
+  }
+  return [...pairs.values()].sort((x, y) => Math.max(y.score, y.meaning ?? 0) - Math.max(x.score, x.meaning ?? 0));
 }
 
 // ---------- Discord messaging helpers ----------
@@ -757,7 +788,6 @@ export async function eraseUser(client, guildId, userId) {
     if (total === 1 && devTouched) {
       reports.anonymize(r.id);
       issues.setTitle(issue.id, 'Details removed at the reporter\'s request');
-      trelloCards.replace(issue.id);
       anonymised++;
       touched.add(issue.id);
     } else if (total === 1) {
@@ -768,13 +798,14 @@ export async function eraseUser(client, guildId, userId) {
     } else {
       reports.delete(r.id);
       // the title was taken from the first report – re-derive it from what is left
-      if (wasFirst) { issues.setTitle(issue.id, makeTitle(reports.earliest(issue.id).text)); trelloCards.replace(issue.id); }
+      if (wasFirst) issues.setTitle(issue.id, makeTitle(reports.earliest(issue.id).text));
       removed++;
       touched.add(issue.id);
     }
   }
   // A proposed (unpublished) knowledge article copies text from the reports on its issue: drop those drafts too.
   for (const id of affected) { const a = articles.forIssue(id); if (a?.draft) articles.delete(a.id); }
+  for (const id of trelloCards.withWordsOf(guildId, userId)) trelloCards.replace(id); // every card their words were ever on, also if the report has moved since
   watchers.removeUser(guildId, userId);
   events.clearActor(userId);
   prefs.delete(userId);
@@ -802,7 +833,8 @@ export async function purgeExpired(client, guildId, days) {
 const DM_GAP_MS = Number(process.env.DM_GAP_MS ?? 150);
 
 /** DM everyone who reported or follows the issue and hasn't turned DMs off (best effort). */
-export async function notifyReporters(client, issue, text, only = null) {
+/** Message everyone who reported or follows an issue. Returns how many got it. */
+export async function notifyReporters(client, issue, text, only = null, components = []) {
   const ids = [...new Set([...reports.forIssue(issue.id).map((r) => r.user_id), ...watchers.forIssue(issue.id)])]
     .filter((id) => (!only || only.includes(id)) && id !== '0' && !prefs.dmOff(id)).slice(0, 500);
   // Every DM says which server it is about and links back to the panel, so the reader can find My issues (and the off switch).
@@ -813,9 +845,11 @@ export async function notifyReporters(client, issue, text, only = null) {
     ? `🔗 ${panel} – open **My issues** there for details, or to turn these messages off.`
     : `_Open **My issues** on the tracker panel${server ? ` in ${server}` : ''} for details, or to turn these messages off._`;
   const body = `${server ? `**${server}** · ` : ''}${text}\n${where}`;
+  let sent = 0;
   for (const id of ids) {
-    try { await (await client.users.fetch(id)).send(body); } catch { /* DMs closed */ }
+    try { await (await client.users.fetch(id)).send({ content: body, components }); sent++; } catch { /* DMs closed */ }
     if (DM_GAP_MS) await new Promise((r) => setTimeout(r, DM_GAP_MS)); // a long run of DMs sent back to back looks like spam to Discord
   }
+  return sent;
 }
 

@@ -79,7 +79,7 @@ export function installClient(client) {
   client.channels.fetch = async (id) => { tick(); const c = sim.registry.get(id); if (!c) throw unknown(10003, 'Unknown Channel'); return c; };
   client.users.fetch = async (id) => ({
     id, username: `user_${id}`,
-    send: async (payload) => { tick(); if (sim.closedDms?.has(id)) throw unknown(50007, 'Cannot send messages to this user'); sim.dms.push({ to: id, content: payload.content ?? payload }); },
+    send: async (payload) => { tick(); if (sim.closedDms?.has(id)) throw unknown(50007, 'Cannot send messages to this user'); sim.dms.push({ to: id, content: payload.content ?? payload, payload: plain(payload) }); },
   });
 }
 
@@ -97,7 +97,7 @@ export function interaction({ kind, customId, who, values, fields = {}, files = 
   const startedAt = sim.t;
   const rows = screen ? plain(screen.payload).components ?? [] : [];
   const message = screen && {
-    id: screen.id, flags: { has: (f) => screen.ephemeral && f === MessageFlags.Ephemeral },
+    id: screen.id, content: screen.payload.content, flags: { has: (f) => screen.ephemeral && f === MessageFlags.Ephemeral },
     components: rows.map((r) => ({ components: (r.components ?? []).map((c) => ({ customId: c.custom_id, type: c.type })) })),
   };
   const i = {

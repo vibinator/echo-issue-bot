@@ -128,11 +128,14 @@ addColumn('settings', 'status_role_id', 'TEXT');
 addColumn('settings', 'board_channel_id', 'TEXT');
 addColumn('settings', 'board_message_id', 'TEXT');
 addColumn('reports', 'edited_at', 'INTEGER');
+addColumn('reports', 'area', 'TEXT'); // what the player said is affected: Client, Servers, Backend or Website (NULL = not sure)
+addColumn('settings', 'trello_since', 'INTEGER'); // Trello comments up to this moment have been looked at
 addColumn('issues', 'dev_replied_at', 'INTEGER'); // when a developer last changed the status or wrote a note: drives the "new reply" marker in My issues
 addColumn('user_prefs', 'display_name', 'TEXT'); // no longer used (it was one name for every server); cleared below
 db.exec('UPDATE user_prefs SET display_name = NULL WHERE display_name IS NOT NULL');
 // A name is remembered per server (the nickname they use THERE) and only for people who report or take issues.
 db.exec('CREATE TABLE IF NOT EXISTS user_names (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (guild_id, user_id))');
+db.exec('CREATE TABLE IF NOT EXISTS trello_told (issue_id INTEGER NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (issue_id, user_id))');
 db.exec('CREATE TABLE IF NOT EXISTS user_handles (user_id TEXT PRIMARY KEY, username TEXT NOT NULL)'); // Discord usernames, only of people named on a Trello card
 db.exec('CREATE TABLE IF NOT EXISTS issue_seen (issue_id INTEGER NOT NULL, user_id TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (issue_id, user_id))');
 addColumn('evidence', 'path', 'TEXT'); // uploaded files live in the private evidence folder; this is their relative path
@@ -172,7 +175,7 @@ function stmt(text) {
 }
 
 const now = () => Date.now();
-const SETTING_KEYS = ['dev_channel_id', 'changelog_channel_id', 'threshold', 'stale_days', 'cooldown_sec', 'last_digest', 'reporter_role_id', 'status_role_id', 'board_channel_id', 'board_message_id', 'retention_days', 'article_role_id', 'panel_channel_id', 'panel_message_id', 'auto_merge', 'last_nudge', 'seeded_articles', 'threads_backfilled'];
+const SETTING_KEYS = ['dev_channel_id', 'changelog_channel_id', 'threshold', 'stale_days', 'cooldown_sec', 'last_digest', 'reporter_role_id', 'status_role_id', 'board_channel_id', 'board_message_id', 'retention_days', 'article_role_id', 'panel_channel_id', 'panel_message_id', 'auto_merge', 'last_nudge', 'seeded_articles', 'threads_backfilled', 'trello_since'];
 
 /** What is stored for a server – shown after /setup so you can see nothing was lost. */
 export const summary = (guild) => ({
@@ -291,7 +294,10 @@ export const trelloCards = {
   saw: (issueId, listId, ticked) => stmt('UPDATE trello_cards SET list_id = ?, ticked = ? WHERE issue_id = ?').run(listId, ticked ? 1 : 0, issueId),
   /** Delete the card and start a new one: Trello keeps old titles in a card's history, so erased text needs a fresh card. */
   replace: (issueId) => stmt('UPDATE trello_cards SET replace_card = 1 WHERE issue_id = ? AND card_id != \'\'').run(issueId),
-  forget: (issueId) => stmt('DELETE FROM trello_cards WHERE issue_id = ?').run(issueId),
+  forget: (issueId) => { stmt('DELETE FROM trello_cards WHERE issue_id = ?').run(issueId); stmt('DELETE FROM trello_told WHERE issue_id = ?').run(issueId); },
+  /** Whose words or name were ever put on this card: its history keeps them even after the report moves elsewhere. */
+  told: (issueId, userIds) => { for (const id of userIds) stmt('INSERT OR IGNORE INTO trello_told (issue_id, user_id) VALUES (?, ?)').run(issueId, id); },
+  withWordsOf: (guild, userId) => stmt('SELECT t.issue_id FROM trello_told t JOIN trello_cards c ON c.issue_id = t.issue_id WHERE c.guild_id = ? AND t.user_id = ?').all(guild, userId).map((r) => r.issue_id),
 };
 
 export const evidence = {
@@ -308,9 +314,11 @@ export const evidence = {
 };
 
 export const reports = {
-  add: (issueId, userId, text, platform, version) => Number(stmt(
-    'INSERT INTO reports (issue_id, user_id, text, platform, version, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-  ).run(issueId, userId, text, platform || null, version || null, now()).lastInsertRowid),
+  add: (issueId, userId, text, platform, version, area) => Number(stmt(
+    'INSERT INTO reports (issue_id, user_id, text, platform, version, area, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  ).run(issueId, userId, text, platform || null, version || null, area || null, now()).lastInsertRowid),
+  /** What is affected, according to the first player who said so. */
+  area: (issueId) => stmt('SELECT area FROM reports WHERE issue_id = ? AND area IS NOT NULL ORDER BY created_at, id LIMIT 1').get(issueId)?.area ?? null,
   get: (id) => stmt('SELECT * FROM reports WHERE id = ?').get(id),
   delete: (id) => stmt('DELETE FROM reports WHERE id = ?').run(id),
   update: (id, { text, platform, version }) => stmt(
@@ -380,6 +388,9 @@ export const events = {
     'INSERT INTO events (issue_id, kind, actor_id, detail, created_at) VALUES (?, ?, ?, ?, ?)'
   ).run(issueId, kind, actorId ?? null, detail ?? null, now()),
   forIssue: (issueId, limit = 10) => stmt('SELECT * FROM events WHERE issue_id = ? ORDER BY id DESC LIMIT ?').all(issueId, limit),
+  /** How many players confirmed the current fix (counted since the last status change). */
+  confirmed: (issueId) => stmt(`SELECT COUNT(DISTINCT COALESCE(actor_id, id)) AS n FROM events WHERE issue_id = ? AND kind = 'confirmed'
+    AND id > COALESCE((SELECT MAX(id) FROM events WHERE issue_id = ? AND kind = 'status'), 0)`).get(issueId, issueId).n,
   clearActor: (userId) => stmt('UPDATE events SET actor_id = NULL WHERE actor_id = ?').run(userId),
   moveAll: (from, to) => stmt('UPDATE events SET issue_id = ? WHERE issue_id = ?').run(to, from),
 };

@@ -3,6 +3,16 @@ export const KIND_EMOJI = { image: '🖼️', video: '🎥', log: '📄', file: 
 
 const URL_RE = /https?:\/\/[^\s<>"'`]+/gi;
 
+/** Take the links out of what a player wrote: the text is shown to everyone, links only to them and the developers. */
+export function takeLinks(text = '') {
+  const links = extractLinks(text);
+  const rest = text.replace(URL_RE, (raw) => {
+    const url = raw.replace(/[.,;:!?)\]}]+$/, '');
+    return links.includes(extractLinks(url)[0]) ? raw.slice(url.length) : raw;
+  }).replace(/[ \t]{2,}/g, ' ').trim();
+  return { text: /[a-z0-9]/i.test(rest) || !links.length ? rest : '(see the attached links)', links };
+}
+
 /** Pull up to `max` unique http(s) URLs out of free text. */
 export function extractLinks(text = '', max = 5) {
   const out = [];

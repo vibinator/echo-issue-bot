@@ -161,7 +161,7 @@ console.log('2. access control on the panel');
   r = await choose(alice, r.screen, 'kbv:0', [firstKb]);
   check(r.out.payload.embeds?.length === 1 && labelsOf(r.out.payload).includes('Back to the list'), 'picking one shows the fix with a way back');
   r = await press(alice, r.screen, 'report');
-  check(labelsOf(r.out.payload).join() === 'Install issue,Bug in game' && r.out.type === 'update', '"Report a problem" from an article replaces that screen with the report flow');
+  check(r.out.modal, '"Report a problem" from an article opens the form');
   r = await press(editor, panelScreen, 'kb:browse');
   check(labelsOf(r.out.payload).includes('Manage articles'), 'an article editor also sees Manage articles there');
   r = await press(editor, panelScreen, 'dev:menu');
@@ -178,39 +178,46 @@ console.log('2. access control on the panel');
 console.log('3. reporting');
 let aliceIssueId; let aliceReportId;
 {
-  let r = await press(alice, panelScreen, 'report');
-  check(labelsOf(r.out.payload).join() === 'Install issue,Bug in game', 'step 1 offers Install issue / Bug in game');
-  const guides = await press(alice, r.screen, 'rtype:install');
+  check(['Report a problem', 'Install help', 'Known issues', 'My issues', 'Quick fixes', 'Developer'].every((l) => labelsOf(panelScreen.payload).includes(l)), 'the panel has every button');
+  const guides = await press(alice, panelScreen, 'install');
   const urls = buttonsOf(guides.out.payload).map((c) => c.url).filter(Boolean);
-  check(urls.join() === ['standalone-quest', 'standalone-pcvr', 'pc-install'].map((p) => `https://echovrce.com/install/${p}`).join(), 'Install issue links to the three install guides');
-  check(!guides.out.modal && !buttonsOf(guides.out.payload).some((c) => /^(faq|rform)/.test(c.custom_id ?? '')), '…and offers no report');
-  for (const old of ['rform:install', 'rform:install:kb:quest_parse_package', 'faqno:install:kb:quest_parse_package', 'faqp:install:1']) {
+  check(urls.join() === ['standalone-quest', 'standalone-pcvr', 'pc-install'].map((p) => `https://echovrce.com/install/${p}`).join(), 'Install help links to the three install guides');
+  for (const old of ['rtype:install', 'rform:install', 'faqno:install:kb:quest_parse_package', 'faqp:install:1']) {
     const o = await press(alice, guides.screen, old);
     check(!o.out.modal && has(o.out.payload, /Need help installing/), `an old ${old} button shows the guides too`);
   }
-  check(has((await choose(alice, guides.screen, 'faq:install', ['kb:quest_parse_package'])).out.payload, /Need help installing/), '…as does an old list of install answers');
-  r = await press(alice, r.screen, 'rtype:bug');
-  check(!r.out.modal && r.out.type === 'update', 'step 2 shows the known problems straight away – no form first');
-  const select = buttonsOf(r.out.payload).find((c) => c.custom_id === 'faq:bug');
-  const KID = select?.options.find((o) => o.value.startsWith('kb:'))?.value;
-  check(select && KID, 'the list holds the built-in answers');
-  check(select.options.every((o) => o.emoji?.name !== '⭐' && o.emoji?.name !== '🙅') && labelsOf(r.out.payload).some((l) => /None of these/.test(l)), '…nothing is marked yet, and there is a way to report');
-  r = await choose(alice, r.screen, 'faq:bug', [KID]);
-  check(r.out.payload.embeds?.length === 1 && labelsOf(r.out.payload).includes('That fixed it!'), 'picking it shows the fix');
-  const back = await press(alice, r.screen, `faqno:bug:${KID}`);
-  check(buttonsOf(back.out.payload).some((c) => c.custom_id === 'faq:bug'), '"That\'s not my problem" returns to the list');
-  const afterNo = buttonsOf(back.out.payload).find((c) => c.custom_id === 'faq:bug');
-  check(afterNo.options[0].value !== KID && (afterNo.options.at(-1).value === KID ? afterNo.options.at(-1).emoji?.name === '🙅' : labelsOf(back.out.payload).includes('Next')), '…with the denied answer moved to the end and marked');
-  const fresh2 = await press(alice, (await press(alice, panelScreen, 'report')).screen, 'rtype:bug');
-  check(buttonsOf(fresh2.out.payload).find((c) => c.custom_id === 'faq:bug').options.every((o) => o.emoji?.name !== '🙅'), 'a new report starts with a clean list');
-  const fixed = await press(alice, r.screen, `faqok:bug:${KID}`);
-  check(has(fixed.out.payload, /No report was needed/), '"That fixed it!" ends without creating a report');
-  check(db.issues.list('G').length === 0, 'no issue was created when the fix worked');
 
-  r = await press(alice, back.screen, 'rform:bug');
-  check(r.out.modal && /report:bug/.test(JSON.stringify(r.out.modal)), '"None of these" opens the report form');
+  let r = await press(alice, panelScreen, 'report');
   const form = plain(r.out.modal);
-  check(form.components.length <= 5 && form.components.some((c) => c.component?.type === 19), 'the form has a file upload box');
+  check(form?.custom_id === 'report:bug', '"Report a problem" opens the form straight away');
+  const area = form.components.map((c) => c.component).find((c) => c?.custom_id === 'area');
+  check(form.components.length === 5 && form.components.some((c) => c.component?.type === 19), 'the form fits in Discord\'s five fields and has a file upload box');
+  check(area?.options.map((o) => o.value).join() === 'Client,Servers,Backend,Website,unsure', 'it asks what is affected');
+  for (const old of ['rtype:bug', 'rform:bug', 'faqno:bug:kb:x', 'faqp:bug:1']) check((await press(alice, guides.screen, old)).out.modal, `an old ${old} button opens the form`);
+  check((await choose(alice, guides.screen, 'faq:bug', ['kb:x'])).out.modal, '…as does an old list');
+
+  // a known fix is shown before anything is sent
+  const known = KB.find((e) => e.id === 'failed_to_load_level');
+  const say = (text, extra = {}) => ({ text, platform: '', version: '', area: 'Website', ...extra });
+  r = await submit(alice, panelScreen, 'report:bug', say(`${known.title}. ${known.symptoms}`.slice(0, 900)));
+  check(has(r.out.payload, /not been sent yet/) && r.out.payload.embeds.length >= 1 && labelsOf(r.out.payload).includes('Send my report'), 'a matching fix is shown first, saying the report is not sent yet');
+  check(db.issues.list('G').length === 0, '…and nothing was filed');
+  const worked = buttonsOf(r.out.payload).find((c) => c.custom_id.startsWith('faqok:'));
+  const fixed = await press(alice, r.screen, worked.custom_id);
+  check(has(fixed.out.payload, /No report was needed/) && db.issues.list('G').length === 0, 'saying it worked ends without a report');
+  check(has((await press(alice, r.screen, 'fxsend:fixes')).out.payload, /not kept/), '…and the held report is gone');
+  r = await submit(alice, panelScreen, 'report:bug', say(`${known.title}. ${known.symptoms} https://imgur.com/secret1`.slice(-900)));
+  r = await press(alice, r.screen, 'fxsend:fixes');
+  check(has(r.out.payload, /report has been sent/) && db.issues.list('G').length === 1, '"Send my report" files it');
+  {
+    const it = db.issues.list('G')[0]; const rep = db.reports.forIssue(it.id)[0];
+    check(rep.area === 'Website' && /Website · /.test(textOf(cardOf(it.id).payload)), 'what the player picked is saved and shown on the issue');
+    check(!/imgur/.test(rep.text) && db.evidence.forReport(rep.id).some((e) => /imgur\.com\/secret1/.test(e.url)), 'a link in the description becomes a private attachment');
+    db.db.prepare('DELETE FROM evidence').run(); db.reports.delete(rep.id); db.issues.delete(it.id); // later sections start from an empty list
+  }
+  check((await press(outsider, panelScreen, 'rtype:bug')).out.modal === null, 'someone who may not report never gets the form');
+
+  const back = { screen: guides.screen };
   const files = [{ name: 'crash log.txt', url: 'https://cdn.discordapp.com/a/crash.txt', size: 12, contentType: 'text/plain' }];
   r = await submit(alice, back.screen, 'report:install', { text: 'Problem parsing the package when I tap install on my Quest', platform: 'Quest 3', version: '0.13.14', links: 'https://youtu.be/abc123' }, files);
   check(has(r.out.payload, /report has been sent/), 'the confirmation says the report was sent');
@@ -322,7 +329,7 @@ console.log('5. cooldown');
   r = await submit(alice, panelScreen, 'report:install', { text: 'Another install problem happening right now on my quest headset', platform: '', version: '', links: '' });
   check(has(r.out.payload, /Hang on a moment/), 'sending a second report too fast is paused, with a reason');
   r = await press(dev, panelScreen, 'report');
-  check(labelsOf(r.out.payload).includes('Install issue'), 'developers are not slowed by the cooldown');
+  check(r.out.modal, 'developers are not slowed by the cooldown');
 }
 
 // ================================================================= 6. private attachments
@@ -673,15 +680,12 @@ console.log('9. knowledge articles');
   check(art && art.created_by === 'editor', 'the article is saved with its author');
   check(has(created.out.payload, /Why am I suspended/), 'the article view is shown');
   // players now see it, ranked first for a matching sentence
-  let p = await press(bob, panelScreen, 'report'); sim.t += 61_000;
-  p = await press(bob, p.screen, 'rtype:bug');
-  const sel = buttonsOf(p.out.payload).find((c) => c.custom_id === 'faq:bug');
-  const ownAt = sel.options.findIndex((o) => o.value === `a:${art.id}`);
-  check(ownAt >= 0 && sel.options[ownAt].emoji.name === '📚' && sel.options.slice(0, ownAt).every((o) => o.value.startsWith('a:')), 'the new article is in the list players see, with the server\'s own articles before the built-in ones');
-  p = await choose(bob, p.screen, 'faq:bug', [`a:${art.id}`]);
-  check(has(p.out.payload, /rules channel/) && has(p.out.payload, /example\.com\/appeal/), 'the article answer and link are shown');
-  await press(bob, p.screen, `faqno:bug:a:${art.id}`);
-  check(db.kbStats.get('G', `a:${art.id}`).shown >= 1 && db.kbStats.get('G', `a:${art.id}`).denied === 1, 'views and "not my problem" are counted');
+  sim.t += 61_000; db.settings.update('G', { cooldown_sec: 0 });
+  const p = await submit(bob, panelScreen, 'report:bug', { text: 'I am suspended and I do not know why, my account is banned', platform: '', version: '', area: 'Backend' });
+  db.settings.update('G', { cooldown_sec: 60 });
+  check(has(p.out.payload, /rules channel/) && has(p.out.payload, /example\.com\/appeal/), 'the article answer and link are shown before the report is sent');
+  await press(bob, p.screen, `faqok:bug:a:${art.id}`);
+  check(db.kbStats.get('G', `a:${art.id}`).shown >= 1 && db.kbStats.get('G', `a:${art.id}`).helped === 1, 'views and "that fixed it" are counted');
   // edit, disable, test, delete
   const view = await choose(editor, created.screen, 'art_pick', [String(art.id)]);
   const tog = await press(editor, view.screen, `art:tog:${art.id}`);
@@ -752,7 +756,7 @@ console.log('9a. attention');
   const no = await press(alice, panelScreen, `alert:open:${open.id}`);
   check(/developer/i.test(JSON.stringify(no.i.responses)), 'a player pressing that button is refused');
   const panel = ui.panelPayload('G');
-  check(/only for bugs in the game/.test(textOf(plain(panel))) && embedChars(plain(panel).embeds) <= 4096, 'the panel says it is not for install issues');
+  check(/only for bugs[^]*can't help with install issues/.test(textOf(plain(panel))) && embedChars(plain(panel).embeds) <= 4096, 'the panel says it is not for install issues');
   check(buttonsOf(plain(panel)).some((c) => c.custom_id === 'dev:menu' && c.label === 'Developer' && c.style === 2), 'the public Developer button never shows how many need attention');
   const waitingN = db.issues.list('G').filter((x) => x.status === 'new').length;
   const closedN = db.issues.list('G').filter((x) => ['fixed', 'cannot_reproduce', 'wont_fix'].includes(x.status)).length;
@@ -873,7 +877,7 @@ console.log('11. withdraw and erase');
   check(labelsOf((await press(bob, panelScreen, 'legal:privacy')).out.payload).includes('Terms of use'), 'the terms are reached from the Data & privacy screen');
   { // the redesigned screens: few buttons, the rest behind one menu
     const panel = plain(ui.panelPayload('G'));
-    check(panel.components.length === 1 && panel.components[0].components.length === 5, 'the public panel is one row of five buttons');
+    check(panel.components.length === 2 && panel.components[0].components.length === 5 && panel.components[1].components.length === 1, 'the public panel has five buttons for players and one for developers');
     check(/PRIVACY\.md/.test(panel.embeds[0].description) && /TERMS\.md/.test(panel.embeds[0].description), 'the panel links to the privacy notice and the terms in its text');
     const menu = await press(dev, panelScreen, 'dev:menu');
     check(labelsOf(menu.out.payload).filter(Boolean).length === 4 && buttonsOf(menu.out.payload).some((c) => c.custom_id === 'dev:tools'), 'the developer menu is four buttons plus a More tools menu');
@@ -977,6 +981,67 @@ console.log('12b. security and unusual input');
   }
 }
 
+// ================================================================= 12c. "is it fixed for you?" in a private message
+console.log('12c. fixed? / still broken');
+{
+  const { fileReport } = await import('./service.js');
+  const it = fileReport({ guildId: 'G', userId: 'alice', threshold: 0.99, text: 'Trampoline in the training hall launches me through the ceiling' }).issue;
+  db.watchers.add?.(it.id, 'bob');
+  const inDm = async (who, screen, customId, fields) => {
+    const i = interaction({ kind: fields ? 'modal' : 'button', customId, who, fields, screen, guildId: null });
+    const out = await run(i); return { i, out };
+  };
+  const fix = async (version) => { sim.dms.length = 0; await submit(dev, cardOf(it.id), `fixed:${it.id}`, { version, text: '' }); await new Promise((res) => setTimeout(res, 20)); const dm = sim.dms.find((d) => d.to === 'alice'); return { payload: dm.payload, ephemeral: false, id: 'DM' }; };
+  let dm = await fix('1.5');
+  check(labelsOf(dm.payload).join() === "Yes, it's fixed,Still broken", 'the "now fixed" message asks if it is fixed for them');
+  let r = await inDm(carol, dm, `dmno:${it.id}`);
+  check(!r.out.modal && db.issues.get(it.id).status === 'fixed', 'someone who never reported it cannot reopen it');
+  r = await inDm(alice, dm, `dmok:${it.id}`);
+  check(/now fixed/.test(textOf(r.out.payload)) && /glad it works/.test(textOf(r.out.payload)) && !buttonsOf(r.out.payload).length, 'Yes: thanked, the message stays and the buttons go');
+  check(db.events.confirmed(it.id) === 1 && db.issues.get(it.id).status === 'fixed', '…and it is counted');
+  r = await inDm(alice, dm, `dmno:${it.id}`);
+  check(r.out.modal, 'Still broken opens a short form');
+  r = await inDm(alice, dm, `dmno:${it.id}`, { text: 'It now launches me through the floor', version: '1.5' });
+  check(r.i.responses[0].type === 'deferUpdate' && /open again/.test(textOf(r.out.payload)) && !buttonsOf(r.out.payload).length, '…which answers at once and confirms');
+  check(db.issues.get(it.id).status === 'new' && db.reports.forIssue(it.id).some((x) => /through the floor/.test(x.text) && x.version === '1.5'), 'the issue is open again, with what they wrote');
+  const n = db.reports.forIssue(it.id).length;
+  r = await inDm(alice, dm, `dmno:${it.id}`, { text: 'again', version: '' });
+  check(/already open again/.test(textOf(r.out.payload)) && db.reports.forIssue(it.id).length === n, 'an old message does nothing twice');
+  dm = await fix('1.6');
+  check(db.events.confirmed(it.id) === 0, 'a new fix starts counting again');
+  await inDm(alice, dm, `dmno:${it.id}`, { text: '', version: '' });
+  check(db.issues.get(it.id).status === 'new', 'the details are optional');
+  r = await inDm(alice, dm, 'report');
+  check(/only works inside a server/.test(textOf(r.out.payload)), 'other buttons still do not work in private messages');
+
+  console.log('12d. search, Trello handlers');
+  r = await press(alice, panelScreen, 'browse');
+  check(labelsOf(r.out.payload).includes('Search'), 'Known issues has a search button');
+  check((await press(alice, r.screen, 'bfq:open|-|-')).out.modal, '…which opens a form');
+  let s = await submit(alice, r.screen, 'bfq:open|-|-', { q: 'TRAMPOLINE ceiling' });
+  const found = (x) => buttonsOf(x.out.payload).find((c) => c.custom_id?.startsWith('bfv:'));
+  check(found(s)?.options.map((o) => o.value).join() === String(it.id) && s.out.type === 'update', 'it finds the issue with all the words');
+  check(found(await submit(alice, r.screen, 'bfq:open|-|-', { q: 'floor' }))?.options.some((o) => o.value === String(it.id)), '…also words from the reports');
+  check(found(await submit(alice, r.screen, 'bfq:open|-|-', { q: `#${it.id}` }))?.options.length === 1, '…and an issue number');
+  const typo = await submit(alice, r.screen, 'bfq:open|-|-', { q: 'trampolene' });
+  check(found(typo)?.options[0].value === String(it.id) && /come close/.test(textOf(typo.out.payload)), 'a typo still finds it, and says so');
+  check(/nothing found/.test(textOf((await submit(alice, r.screen, 'bfq:open|-|-', { q: 'zzzzqqq' })).out.payload)), 'nothing found is said plainly');
+  const card = await choose(alice, s.screen, found(s).custom_id, [String(it.id)]);
+  const backBtn = buttonsOf(card.out.payload).find((c) => c.custom_id?.startsWith('bfp:'));
+  check(/TRAMPOLINE/.test(textOf((await press(alice, card.screen, backBtn.custom_id)).out.payload)), 'Back returns to the search');
+  s = await submit(alice, s.screen, 'bfq:-|-|-', { q: ' | ' });
+  check(!/🔎 \*\*“/.test(textOf(s.out.payload)), 'an empty search shows everything');
+
+  sim.dms.length = 0;
+  await ui.applyTrelloTitle(db.issues.get(it.id), 'Trampoline throws players out of the map'); await ui.threadWorkDone();
+  check(db.issues.get(it.id).title === 'Trampoline throws players out of the map' && sim.dms.length === 0, 'a rename on Trello changes the title and messages nobody');
+  let answer = await ui.applyTrelloReply(db.issues.get(it.id), 'Try the beta\nand tell us'); await ui.threadWorkDone();
+  const got = sim.dms.find((d) => d.to === 'alice');
+  check(/Sent to \d player/.test(answer) && />\s*Try the beta\n> and tell us/.test(got?.content ?? '') && db.issues.get(it.id).dev_note === 'Try the beta\nand tell us', 'a reply on Trello reaches the players and the issue');
+  sim.dms.length = 0; answer = await ui.applyTrelloReply(db.issues.get(it.id), 'Try the beta\nand tell us');
+  check(/nobody was messaged again/.test(answer) && sim.dms.length === 0, 'the same reply is not sent twice');
+}
+
 // ================================================================= 13. crawler: press every reachable control
 console.log('13. crawling every button, menu option and form');
 const SKIP = [/^legal:eraseok/, /^wdok:/, /^art:delok:/, /^dupm:/, /^mergeok:/, /^rmok:/, /^split:/, /^sameok:/, /^dev:backup/, /^dev:export/, /^dev:digest/, /^board:/, /^set_/];
@@ -1006,7 +1071,7 @@ async function crawl(who, name) {
         let next = nextScreen(screen, i, out);
         if (out.modal) {
           const comps = plain(out.modal).components.map((x) => x.component ?? x.components?.[0]);
-          const fields = Object.fromEntries(comps.filter((x) => x && x.type === 4).map((x) => [x.custom_id, FIELD(x)]));
+          const fields = Object.fromEntries(comps.filter((x) => x && (x.type === 4 || x.type === 3)).map((x) => [x.custom_id, x.type === 3 ? x.options[0].value : FIELD(x)]));
           if (!/^(report:|faqq:)/.test(out.modal.custom_id)) {
             const mi = interaction({ kind: 'modal', customId: out.modal.custom_id, who, fields, screen, channel: panelCh });
             const mo = await run(mi, `${name}: form ${out.modal.custom_id}`);

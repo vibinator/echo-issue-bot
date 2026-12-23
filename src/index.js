@@ -4,20 +4,21 @@ import {
   StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { semanticScores, warmEmbeddings } from './embed.js';
-import { articles, restoreArticles, db, decisions, events, evidence, issues, kbStats, prefs, reports, restoredFrom, seen, settings, summary, watchers, wasSeen } from './db.js';
+import { articles, restoreArticles, db, decisions, events, evidence, issues, kbStats, prefs, reports, restoredFrom, seen, settings, summary, trelloCards, watchers, wasSeen } from './db.js';
 import { erasePayload, privacyPayload, termsPayload, PRIVACY_URL, TERMS_URL } from './legal.js';
 import { CATEGORIES, INSTALL_CATEGORY } from './categories.js';
 import { PRIORITIES, STATUSES, person, renderIssue } from './render.js';
 import { relatedIssues } from './related.js';
-import { extractLinks, KIND_EMOJI } from './evidence.js';
+import { extractLinks, KIND_EMOJI, takeLinks } from './evidence.js';
+import { rankSimilar } from './similarity.js';
 import { errorMessage, explainError, fileFailureReason } from './errors.js';
 import { pathToFileURL } from 'node:url';
 import { MAX_FILE_MB, readStored, storedSize } from './evidenceStore.js';
 import {
-  attachEvidence, readScreenshots, purgeEvidence, duplicatePairs, fileReport, findFixedMatch, joinIssue, similarIssues, warmIssues, mergeIssues, notifyReporters, removeMessage, retireMessage,
+  attachEvidence, readScreenshots, purgeEvidence, AREAS, duplicateReview, fileReport, findFixedMatch, joinIssue, similarIssues, warmIssues, mergeIssues, notifyReporters, removeMessage, retireMessage,
   eraseUser, purgeExpired, archiveFixedThreads, autoMergeDuplicates, rematchReport, splitReport, syncMessage, threadSay, openTalkThread, syncTalkThread, talkIntro, talkSay, talkReport, carryTalkOnMerge, processPrevious, catchUpThreads,
 } from './service.js';
-import { faqEntries, KB, suggest } from './kb.js';
+import { KB, suggest } from './kb.js';
 import { boardPayload, confirmMovePayload, movePayload, postBoard, sectionPayload } from './board.js';
 import { buildDigest, postDigest, runDigests, runNudges } from './digest.js';
 import { answerTitle, isWeak, weakAnswers } from './health.js';
@@ -25,7 +26,7 @@ import { seedArticles } from './seed.js';
 import { exportCsv } from './export.js';
 import { backupNow, maybeBackup } from './backup.js';
 import { trunc } from './text.js';
-import { startTrello } from './trello.js';
+import { startTrello, trelloTrouble } from './trello.js';
 import { versionLabel } from './version.js';
 import { confirmUpdate, rollbackIfCrashLooping } from './updater.js';
 
@@ -147,18 +148,8 @@ const backOf = (i) => i.message?.components?.flatMap((r) => r.components ?? []).
 const viewerOf = (i) => ({ dev: isDev(i), report: canReport(i), article: canManageArticles(i), userId: i.user.id });
 const card = (i, issue) => renderIssue(issue, { back: backOf(i), viewer: viewerOf(i) });
 
-// Answers a player said "That's not my problem" to while looking through the known problems: they drop to the end of the
-// list for the rest of that visit. Kept in memory only, for 15 minutes.
-const denied = new Map();
-const denyAnswer = (userId, id) => {
-  const d = denied.get(userId);
-  if (d && d.exp > Date.now()) d.ids.add(id); else denied.set(userId, { ids: new Set([id]), exp: Date.now() + 15 * 60_000 });
-};
-const deniedBy = (userId) => { const d = denied.get(userId); return d && d.exp > Date.now() ? d.ids : new Set(); };
-const resetDenied = (userId) => denied.delete(userId);
-
-// A report waiting on the "this was already fixed" screen: kept in memory only, for 30 minutes, until the player decides.
-const pendingFixed = new Map();
+// A report waiting on the "this was already fixed" or "this may fix it" screen: kept in memory only, for 30 minutes, until the player decides.
+const heldReports = new Map();
 
 /** Shown before a report is filed when it looks like a problem developers already fixed. */
 function alreadyFixedPayload(issue) {
@@ -242,18 +233,18 @@ function panelPayload(guildId) {
     .setDescription([
       'Something not working? Let the developers know here.',
       '',
-      '⚠️ **This bot is only for bugs in the game.** Need help installing? Press **Report a problem**, then **Install issue**, for the install guides.',
+      '⚠️ **This bot is only for bugs** in the game, servers or website. It can\'t help with install issues, but **🔧 Install help** opens the install guides.',
       '',
-      '📝 **Report a problem** – we\'ll first show quick fixes for common problems. If none help, you can send a report.',
+      '📝 **Report a problem** – fill in one short form. If we know a fix, you\'ll see it before the report is sent.',
       '',
-      '📋 **Known issues** – see what has already been reported and how it\'s going.',
+      '📋 **Known issues** – see or search what has already been reported and how it\'s going.',
       `• **${waiting}** new – not started yet`,
       `• **${working}** being fixed`,
       `• **${closed}** closed – fixed, can't reproduce or won't fix`,
       '',
       '📌 **My issues** – follow your reports, see what the developers changed (🔴 = changed since you last looked), add details, and turn update messages on or off.',
       '',
-      '📚 **Quick fixes** – browse the answers to common problems (they are also shown to you automatically before you send a report).',
+      '📚 **Quick fixes** – browse the answers to common problems (the ones that match are also shown when you report a problem).',
       `• **${KB.length}** built-in answers`,
       `• **${kbCount}** written by the team`,
       '',
@@ -263,8 +254,8 @@ function panelPayload(guildId) {
   return {
     embeds: [embed],
     components: [
-      row(btn('report', 'Report a problem', '📝', ButtonStyle.Primary), btn('browse', 'Known issues', '📋'), btn('mine', 'My issues', '📌'), btn('kb:browse', 'Quick fixes', '📚'),
-        btn('dev:menu', 'Developer', '🛠️')), // players see this panel too, so what needs attention is only shown inside the menu
+      row(btn('report', 'Report a problem', '📝', ButtonStyle.Primary), btn('install', 'Install help', '🔧'), btn('browse', 'Known issues', '📋'), btn('mine', 'My issues', '📌'), btn('kb:browse', 'Quick fixes', '📚')),
+      row(btn('dev:menu', 'Developer', '🛠️')), // players see this panel too, so what needs attention is only shown inside the menu
     ],
   };
 }
@@ -288,8 +279,9 @@ const moreMenu = (id, placeholder, list) => row(new StringSelectMenuBuilder().se
 function devMenuPayload(guildId) {
   const a = guildId ? attention(guildId) : null;
   const parts = a ? [a.fresh && `🆕 **${a.fresh}** new issue${a.fresh === 1 ? '' : 's'} not started yet`, a.stale && `⏳ **${a.stale}** quiet for ${a.days}+ days`, a.followups && `💬 **${a.followups}** where a player wrote again after your last reply`, a.urgent && `🔴 **${a.urgent}** open with high or critical priority`].filter(Boolean) : [];
+  const trello = trelloTrouble();
   return {
-    content: `**🛠️ Developer menu** · bot ${versionLabel()} – only you can see this.\n${parts.length ? `⚠️ **Needs attention:** ${parts.join(' · ')}` : '✅ Nothing needs attention right now.'}`,
+    content: `**🛠️ Developer menu** · bot ${versionLabel()} – only you can see this.\n${parts.length ? `⚠️ **Needs attention:** ${parts.join(' · ')}` : '✅ Nothing needs attention right now.'}${trello ? `\n🔌 **Trello has not been syncing** since <t:${Math.floor(trello.since / 1000)}:R>, and nothing is lost: it catches up once this is solved.\n> ${trunc(trello.error, 300)}` : ''}`,
     embeds: [],
     components: [
       row(btn('dev:board', a?.fresh ? `Board (${a.fresh} new)` : 'Board', '📌', a?.total ? ButtonStyle.Danger : ButtonStyle.Secondary), btn('dev:dups', 'Review duplicates', '🔍'), btn('dev:articles', 'Knowledge articles', '📚'), btn('dev:settings', 'Settings', '⚙️')),
@@ -337,20 +329,23 @@ const evidenceFields = () => [
     .setFileUploadComponent(new FileUploadBuilder().setCustomId('files').setMinValues(0).setMaxValues(5).setRequired(false)),
 ];
 
-const reportModal = (kind = 'bug', prefill = '') => new ModalBuilder().setCustomId(`report:${kind}`)
-  .setTitle(kind === 'install' ? 'Report an install issue' : 'Report a bug in the game').addLabelComponents(
-    labelled(kind === 'install' ? 'What happened? (device, step, error)' : 'What went wrong? (what, when, how often)',
-      lText('text', { style: TextInputStyle.Paragraph, max: 1000, required: true, min: 15, value: prefill })),
-    platformField(), versionField(), ...evidenceFields());
+/** The report form: everything in one go. Discord allows five fields, so links are pasted into the description and taken out again (takeLinks). */
+const reportModal = (prefill = '') => new ModalBuilder().setCustomId('report:bug').setTitle('Report a problem').addLabelComponents(
+  labelled('What went wrong?', lText('text', { style: TextInputStyle.Paragraph, max: 1000, required: true, min: 15, value: prefill, placeholder: 'What happened, when, and how often? You can paste links here too.' }),
+    'Links stay private: only you and the developers can open them.'),
+  new LabelBuilder().setLabel('What is affected?').setDescription('Not sure? That\'s fine, pick the last one.').setStringSelectMenuComponent(
+    new StringSelectMenuBuilder().setCustomId('area').setPlaceholder('Pick one').setRequired(true)
+      .addOptions([...Object.entries(AREAS).map(([value, a]) => ({ value, ...a })), { value: 'unsure', label: 'Not sure', emoji: '❓', description: 'The developers will work it out' }])),
+  platformField(), versionField(), evidenceFields()[1]);
+/** Open the form, or say why not. */
+function openReport(i) {
+  if (!settings.get(i.guildId)) return i.reply({ content: "This isn't ready yet – a server admin needs to run `/setup` first.", flags: EPH });
+  if (!canReport(i)) return noReportAccess(i);
+  const wait = cooldownLeft(i);
+  return wait ? i.reply(waitMsg(wait)) : i.showModal(reportModal());
+}
 
-/** Step 1 of reporting: is it an install problem or a bug in the game? */
-const reportTypePayload = () => ({
-  content: '**What kind of problem do you have?**\n🔧 **Install issue** – you need help installing Echo VR: opens the install guides\n🐞 **Bug in game** – something goes wrong while you\'re playing',
-  embeds: [],
-  components: [row(btn('rtype:install', 'Install issue', '🔧', ButtonStyle.Primary), btn('rtype:bug', 'Bug in game', '🐞', ButtonStyle.Primary))],
-});
-
-/** "Install issue" sends no report: it points to the guides on the website. */
+/** "Install help" sends no report: it points to the guides on the website. */
 const INSTALL_GUIDES = [
   ['Standalone (no PC)', '🥽', 'https://echovrce.com/install/standalone-quest', 'install straight on your Quest'],
   ['Standalone (with PC)', '🔌', 'https://echovrce.com/install/standalone-pcvr', 'install on your Quest using a PC'],
@@ -359,38 +354,8 @@ const INSTALL_GUIDES = [
 const installPayload = () => ({
   content: `**🔧 Need help installing Echo VR?** Pick the guide for how you play:\n${INSTALL_GUIDES.map(([label, emoji, , what]) => `${emoji} **${label}** – ${what}`).join('\n')}\n\n_If the website opens on its home page, press **Install Guide** there._`,
   embeds: [],
-  components: [row(...INSTALL_GUIDES.map(([label, emoji, url]) => new ButtonBuilder().setLabel(label).setEmoji(emoji).setStyle(ButtonStyle.Link).setURL(url))), row(btn('report', 'Back', '⬅️'))],
+  components: [row(...INSTALL_GUIDES.map(([label, emoji, url]) => new ButtonBuilder().setLabel(label).setEmoji(emoji).setStyle(ButtonStyle.Link).setURL(url)))],
 });
-
-/**
- * Step 2: try to answer it before any ticket exists – "is your problem one of these?" The server's own articles come first,
- * then the built-in answers (most-helpful first); answers the player already said "not my problem" to go last.
- */
-const FAQ_PAGE = 25; // a dropdown holds at most 25 options, so longer lists are paged
-function faqPayload(guildId, kind, page = 0, deniedIds = new Set()) {
-  const entries = faqEntries(kind, articles.list(guildId, { enabledOnly: true }));
-  const helped = (e) => kbStats.get(guildId, e.id).helped;
-  const ordered = [...entries.filter((e) => e.custom), ...entries.filter((e) => !e.custom).sort((a, b) => helped(b) - helped(a))];
-  const sorted = [...ordered.filter((e) => !deniedIds.has(e.id)), ...ordered.filter((e) => deniedIds.has(e.id))];
-  const pages = Math.max(1, Math.ceil(sorted.length / FAQ_PAGE));
-  page = Math.min(Math.max(0, page), pages - 1);
-  const shown = sorted.slice(page * FAQ_PAGE, (page + 1) * FAQ_PAGE);
-  const label = kind === 'install' ? '🔧 **Install issue**' : '🐞 **Bug in game**';
-  const hint = deniedIds.size ? ' 🙅 = you said that wasn\'t it, so it moved to the end.' : '';
-  return {
-    content: `${label} – does one of these sound like your problem? Pick it to see the fix.${hint}\nIf none fits, press **None of these – send a report**.${pages > 1 ? ` (${sorted.length} known problems, page ${page + 1} of ${pages}.)` : ''}`,
-    embeds: [],
-    components: [
-      row(new StringSelectMenuBuilder().setCustomId(`faq:${kind}`).setPlaceholder('Pick the one that matches…')
-        .addOptions(shown.map((e) => ({
-          label: trunc(e.title, 100), value: e.id, emoji: deniedIds.has(e.id) ? '🙅' : e.custom ? '📚' : '💡',
-          description: deniedIds.has(e.id) ? 'You said this isn\'t it' : e.custom ? 'Written by this server\'s team' : 'Built-in answer',
-        })))),
-      row(btn(`rform:${kind}`, 'None of these – send a report', '📝', ButtonStyle.Primary)),
-      ...(pages > 1 ? [row(btn(`faqp:${kind}:${page - 1}`, 'Previous', '◀️').setDisabled(page === 0), btn(`faqp:${kind}:${page + 1}`, 'Next', '▶️').setDisabled(page >= pages - 1))] : []),
-    ],
-  };
-}
 
 /**
  * What players' reactions teach the matcher: answers that often fix the problem rank a little higher, and ones
@@ -404,23 +369,21 @@ function kbBoosts(guildId) {
   return boosts;
 }
 
-/** The list for this player: answers they already turned down in this visit go last. */
-const faqFor = (i, kind, page = 0) => faqPayload(i.guildId, kind, page, deniedBy(i.user.id));
-
-/** The answer screen: did it fix it, is it not your problem (back to the list), or report it anyway. */
-function faqAnswerPayload(entry, kind) {
-  const embed = new EmbedBuilder().setColor(0xfee75c).setTitle(`💡 ${trunc(entry.title, 250)}`).setDescription(trunc(entry.fix, 4000))
-    .setFooter({ text: `Source: ${entry.source}` });
-  return {
-    content: 'Give this a try:',
-    embeds: [embed],
-    components: [row(
-      btn(`faqok:${kind}:${entry.id}`, 'That fixed it!', '✅', ButtonStyle.Success),
-      btn(`faqno:${kind}:${entry.id}`, "That's not my problem", '🙅'),
-      btn(`rform:${kind}:${entry.id}`, "Didn't help – send a report", '📝'),
-    )],
-  };
+const FIX_MIN = 0.3; // surer than for the hints after a report: on 42 sample reports nearly every weaker match was wrong, and this one makes the player stop
+/** Fixes for what the player just described, shown before the report is sent (it waits in heldReports). [] = nothing fits. */
+async function quickFixes(i, { text, kind }) {
+  if (kind !== 'bug') return [];
+  const list = articles.list(i.guildId, { enabledOnly: true }).filter((a) => !a.draft);
+  return suggest(text, list, 3, kind, kbBoosts(i.guildId), await semanticScores(text, list)).filter((m) => m.score >= FIX_MIN);
 }
+const quickFixPayload = (fixes) => ({
+  content: `💡 **${fixes.length === 1 ? 'This may fix it' : 'One of these may fix it'}.** Give ${fixes.length === 1 ? 'it' : 'them'} a try first.\n⚠️ **Your report has not been sent yet** – if this doesn't help, press **Send my report**.`,
+  embeds: fixes.map((f, n) => new EmbedBuilder().setColor(0xfee75c).setTitle(`${fixes.length > 1 ? `${n + 1}. ` : '💡 '}${trunc(f.title, 200)}`).setDescription(trunc(f.fix, 1600)).setFooter({ text: `Source: ${f.source}` })), // three of these stay under Discord's 6000 characters
+  components: [row(
+    btn('fxsend:fixes', 'Send my report', '📝', ButtonStyle.Primary),
+    ...fixes.map((f, n) => btn(`faqok:bug:${f.id}`, fixes.length > 1 ? `Fix ${n + 1} worked` : 'That fixed it', '✅', ButtonStyle.Success)),
+  )],
+});
 
 const KB_PAGE = 25;
 /** Everything players may read: the server's own published articles first, then the built-in answers. */
@@ -546,13 +509,15 @@ function scanAfterReply(i, info) {
 }
 
 /** Links + uploaded files from a submitted report form. */
-function readEvidence(i) {
+function readEvidence(i, links = []) {
   let files = [];
   try {
     files = [...(i.fields.getUploadedFiles('files')?.values() ?? [])]
       .map((f) => ({ name: f.name, url: f.url, size: f.size, contentType: f.contentType ?? '' }));
   } catch { /* no upload field / nothing uploaded */ }
-  return { links: extractLinks(i.fields.getTextInputValue('links')), files };
+  let own = [];
+  try { own = extractLinks(i.fields.getTextInputValue('links')); } catch { /* the report form has no box for links: they were in the description */ }
+  return { links: [...new Set([...links, ...own])], files };
 }
 
 const noteModal = (issue) => new ModalBuilder().setCustomId(`note:${issue.id}`).setTitle(`Send Response to Requester · #${issue.id}`).addComponents(
@@ -585,38 +550,56 @@ const OPEN = 'open'; // status filter value: everything that is not closed yet (
 const CLOSED = new Set(['fixed', 'wont_fix', 'cannot_reproduce']);
 const BROWSE_PAGE = 25; // a select menu holds at most 25 options
 
-/** Known issues: status / category / owner filters + issue picker, 25 per page. f = {s, c, o, p} (s/c/o: NONE or a value; p: page, from 0). */
+const SEARCH_MAX = 40; // it travels inside button ids, which hold 100 characters
+const searchModal = (state, q) => new ModalBuilder().setCustomId(`bfq:${state}`).setTitle('Search known issues').addLabelComponents(
+  labelled('What are you looking for?', lText('q', { max: SEARCH_MAX, value: q, placeholder: 'e.g. microphone, #12' }), 'Leave empty to see everything again.'));
+/** Issues that contain every word; if there are none, the ones that come closest (typos and other words for the same thing count). */
+function searchIssues(guildId, list, q) {
+  const texts = new Map(issues.withText(guildId).map((d) => [d.id, d.text]));
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const hay = (it) => `#${it.id} ${it.title} ${it.category} ${it.dev_note ?? ''} ${texts.get(it.id) ?? ''}`.toLowerCase();
+  const has = (it, w) => (/^#\d+$/.test(w) ? w === `#${it.id}` : hay(it).includes(w));
+  const exact = list.filter((it) => words.every((w) => has(it, w)));
+  if (exact.length) return { list: exact, close: false };
+  const rank = new Map(rankSimilar(q, list.map((it) => ({ id: it.id, text: `${it.title} ${texts.get(it.id) ?? ''}` }))).filter((r) => r.shared && r.score >= 0.1).map((r) => [r.id, r.score]));
+  return { list: list.filter((it) => rank.has(it.id)).sort((a, b) => rank.get(b.id) - rank.get(a.id)), close: true };
+}
+/** Known issues: status / category / owner filters, search + issue picker, 25 per page. f = {s, c, o, p, q} (s/c/o: NONE or a value; p: page, from 0; q: search words). */
 function browsePayload(i, f) {
   const owner = f.o === 'me' ? i.user.id : f.o === 'unassigned' ? 'none' : undefined;
-  const list = issues.list(i.guildId, { status: f.s === NONE || f.s === OPEN ? undefined : f.s, category: f.c === NONE ? undefined : f.c, owner })
+  const q = f.q ?? '';
+  const tail = q ? `|${q}` : '';
+  let list = issues.list(i.guildId, { status: f.s === NONE || f.s === OPEN ? undefined : f.s, category: f.c === NONE ? undefined : f.c, owner })
     .filter((it) => f.s !== OPEN || !CLOSED.has(it.status));
+  let close = false;
+  if (q) ({ list, close } = searchIssues(i.guildId, list, q));
   const pages = Math.max(1, Math.ceil(list.length / BROWSE_PAGE));
   const page = Math.min(Math.max(0, f.p ?? 0), pages - 1);
   const shown = list.slice(page * BROWSE_PAGE, (page + 1) * BROWSE_PAGE);
   const menu = (id, placeholder, allLabel, current, opts, first = []) => new StringSelectMenuBuilder().setCustomId(id).setPlaceholder(placeholder)
     .addOptions([...first, { label: allLabel, value: NONE }, ...opts].map((o) => ({ ...o, default: o.value === current })));
   const components = [
-    row(menu(`bfs:${f.c}|${f.o}`, 'Show: status', 'Any status', f.s,
+    row(menu(`bfs:${f.c}|${f.o}${tail}`, 'Show: status', 'Any status', f.s,
       Object.entries(STATUSES).map(([value, s]) => ({ label: s.label, emoji: s.emoji, value })), [{ label: 'Open issues', value: OPEN, emoji: '📂' }])),
-    row(menu(`bfc:${f.s}|${f.o}`, 'Show: category', 'Any category', f.c,
+    row(menu(`bfc:${f.s}|${f.o}${tail}`, 'Show: category', 'Any category', f.c,
       [...Object.keys(CATEGORIES), 'Other'].map((c) => ({ label: c, value: c })))),
-    ...(isDev(i) ? [row(menu(`bfo:${f.s}|${f.c}`, "Show: who's on it", 'Anyone', f.o, // only developers take issues, so only they filter by it
+    ...(isDev(i) ? [row(menu(`bfo:${f.s}|${f.c}${tail}`, "Show: who's on it", 'Anyone', f.o, // only developers take issues, so only they filter by it
       [{ label: 'Nobody yet', value: 'unassigned', emoji: '🙈' }, { label: 'Assigned to me', value: 'me', emoji: '🙌' }]))] : []),
   ];
   if (shown.length) {
-    components.push(row(new StringSelectMenuBuilder().setCustomId(`bfv:${f.s}|${f.c}|${f.o}|${page}`).setPlaceholder('Pick an issue to open…').addOptions(shown.map(issueOption)))); // carries the filters so Back returns here
+    components.push(row(new StringSelectMenuBuilder().setCustomId(`bfv:${f.s}|${f.c}|${f.o}|${page}${tail}`).setPlaceholder('Pick an issue to open…').addOptions(shown.map(issueOption)))); // carries the filters so Back returns here
   }
-  if (pages > 1) {
-    const go = (p) => `bfp:${f.s}|${f.c}|${f.o}|${p}`;
-    components.push(row(
-      btn(go(page - 1), 'Previous', '⬅️').setDisabled(page === 0),
-      btn(go(page + 1), 'Next', '➡️').setDisabled(page >= pages - 1),
-    ));
-  }
+  const go = (p) => `bfp:${f.s}|${f.c}|${f.o}|${p}${tail}`;
+  components.push(row(
+    ...(pages > 1 ? [btn(go(page - 1), 'Previous', '⬅️').setDisabled(page === 0), btn(go(page + 1), 'Next', '➡️').setDisabled(page >= pages - 1)] : []),
+    btn(`bfq:${f.s}|${f.c}|${f.o}${tail}`, 'Search', '🔎'),
+    ...(q ? [btn('browse', 'Clear search', '✖️')] : []),
+  ));
   const what = f.s === OPEN ? 'open issue' : 'issue';
-  const content = list.length
-    ? `**${list.length}** ${what}${list.length === 1 ? '' : 's'} found – the most important and most-reported are first${pages > 1 ? ` (page ${page + 1} of ${pages}, showing ${page * BROWSE_PAGE + 1}–${page * BROWSE_PAGE + shown.length})` : ''}. Pick one to see the details.${f.s === OPEN ? ' Fixed and closed issues are hidden – change **Show: status** to see them.' : ''}`
-    : 'No issues match those filters. Try choosing "Any" in one of the menus.';
+  const looked = q ? `🔎 **“${q}”** – ${close && list.length ? 'nothing has all of those words, but these come close. ' : ''}` : '';
+  const content = looked + (list.length
+    ? `**${list.length}** ${what}${list.length === 1 ? '' : 's'} found${close ? '' : ' – the most important and most-reported are first'}${pages > 1 ? ` (page ${page + 1} of ${pages}, showing ${page * BROWSE_PAGE + 1}–${page * BROWSE_PAGE + shown.length})` : ''}. Pick one to see the details.${f.s === OPEN ? ' Fixed and closed issues are hidden – change **Show: status** to see them.' : ''}`
+    : q ? 'nothing found. Try another word, or choose "Any" in one of the menus.' : 'No issues match those filters. Try choosing "Any" in one of the menus.');
   return { content, embeds: [], components };
 }
 
@@ -672,13 +655,13 @@ function dupSummary(it, tag) {
     .setTitle(trunc(`${tag} · #${it.id} ${it.title}`, 256))
     .setDescription(trunc(`${it.category} · ${STATUSES[it.status]?.label} · ${stats.users} player${stats.users === 1 ? '' : 's'}${latest ? `\n> ${trunc(latest.text.replace(/\s+/g, ' '), 300)}` : ''}`, 4000));
 }
-function dupPayload(i) {
+async function dupPayload(i) {
   const sk = skipped.get(i.user.id) ?? new Set();
-  const pairs = duplicatePairs(i.guildId).filter((p) => !sk.has(`${p.a}-${p.b}`));
+  const pairs = (await duplicateReview(i.guildId)).filter((p) => !sk.has(`${p.a}-${p.b}`));
   if (!pairs.length) return { content: '🎉 Nothing left to review – no issues look like duplicates right now.', embeds: [], components: [row(btn('dev:menu', 'Developer menu', '⬅️'))] };
   const p = pairs[0];
   return {
-    content: `**Are these two the same problem?** (${pairs.length} pair${pairs.length === 1 ? '' : 's'} to review · these look about ${Math.round(p.score * 100)}% alike)\n**Merge** combines them, **Keep separate** remembers they're different, **Skip** decides later.`,
+    content: `**Are these two the same problem?** (${pairs.length} pair${pairs.length === 1 ? '' : 's'} to review · ${p.meaning > p.score ? 'described differently, but they seem to mean the same' : `the wording is about ${Math.round(p.score * 100)}% alike`})\n**Merge** combines them, **Keep separate** remembers they're different, **Skip** decides later.`,
     embeds: [dupSummary(issues.get(p.a), 'A'), dupSummary(issues.get(p.b), 'B')],
     components: [row(
       btn(`dupm:${p.a}:${p.b}`, 'Merge', '🔀', ButtonStyle.Success),
@@ -745,6 +728,67 @@ const applyStatus = (i, issue, status, extra = {}) => changeStatus(issue, status
 const applyTrelloStatus = (issue, status) => changeStatus(issue, status, {
   userId: null, channelId: settings.get(issue.guild_id)?.channel_id, later: (work) => queueThreadWork(issue.id, work),
 });
+/** A card was renamed on Trello. */
+async function applyTrelloTitle(issue, title) {
+  issues.setTitle(issue.id, title);
+  const change = `title “${trunc(issue.title, 60)}” → “${trunc(title, 60)}”`;
+  events.add(issue.id, 'edited', null, `${change} (on Trello)`);
+  const fresh = issues.get(issue.id);
+  await syncMessage(client, fresh, settings.get(issue.guild_id)?.channel_id);
+  queueThreadWork(issue.id, async () => {
+    await talkSay(client, fresh, `✏️ Someone on Trello changed the ${change}.`);
+    await syncTalkThread(client, fresh); // the developer thread is named after the title
+  });
+  refreshPanel(issue.guild_id);
+}
+/** A comment starting with !reply: the same as the developers' response in Discord. Returns the comment to answer with on the card. */
+async function applyTrelloReply(issue, text) {
+  if (text === issue.dev_note) return 'ℹ️ This is already the current reply, so nobody was messaged again.';
+  issues.setNote(issue.id, text, null);
+  const fresh = issues.get(issue.id);
+  await syncMessage(client, fresh, settings.get(issue.guild_id)?.channel_id);
+  queueThreadWork(issue.id, () => talkSay(client, fresh, `💬 Someone on Trello replied to the players: ${trunc(text, 900)}`));
+  refreshPanel(issue.guild_id);
+  const sent = await notifyReporters(client, fresh, noteDm(fresh, text));
+  return `✅ ${sent ? `Sent to ${sent} player${sent === 1 ? '' : 's'}` : 'Saved, but nobody was messaged (their messages are off or closed)'}. It is also shown on the issue in Discord.`;
+}
+const noteDm = (issue, text) => `💬 The developers left a note on **#${issue.id} – ${trunc(issue.title, 120)}**:\n${trunc(text, 900).split('\n').map((l) => `> ${l}`).join('\n')}`;
+
+// ---------- "is it fixed for you?" (buttons in a private message, so there is no server or member here) ----------
+const fixedButtons = (issue) => [row(btn(`dmok:${issue.id}`, 'Yes, it\'s fixed', '👍', ButtonStyle.Success), btn(`dmno:${issue.id}`, 'Still broken', '⚠️'))];
+const stillBrokenModal = (issue) => new ModalBuilder().setCustomId(`dmno:${issue.id}`).setTitle(`Still broken · #${issue.id}`).addLabelComponents(
+  labelled('What still goes wrong? (optional)', lText('text', { style: TextInputStyle.Paragraph, max: 1000 }), 'The issue is opened again and the developers are told.'),
+  labelled('Your version number (optional)', lText('version', { max: 60, placeholder: issue.fixed_version ? `The fix is in ${issue.fixed_version}`.slice(0, 100) : 'e.g. 0.13.14' })));
+async function answerFixed(i) {
+  const issue = issues.get(idOf(i));
+  // the message stays, with the outcome under it and without the buttons
+  const done = (line) => ({ content: `${trunc(i.message?.content ?? '', 1700)}\n\n${line}`, components: [] });
+  if (!issue || !(reports.hasUser(issue.id, i.user.id) || watchers.has(issue.id, i.user.id))) return i.update(done('_This issue is no longer available._'));
+  if (issue.status !== 'fixed') return i.update(done(CLOSED.has(issue.status) ? `_The developers have since changed this to **${STATUSES[issue.status].label}**._` : '👍 Thanks! This issue is already open again, so the developers know.'));
+  if (id0(i) === 'dmok') {
+    events.add(issue.id, 'confirmed', i.user.id, null);
+    return i.update(done('👍 **Thanks, glad it works!**'));
+  }
+  if (i.isButton()) return i.showModal(stillBrokenModal(issue));
+  await i.deferUpdate();
+  const text = i.fields.getTextInputValue('text').trim();
+  const version = i.fields.getTextInputValue('version').trim();
+  reports.add(issue.id, i.user.id, text || '(still broken after the fix)', null, version);
+  issues.setStatus(issue.id, 'new', null);
+  events.add(issue.id, 'reopened', i.user.id, `still broken${issue.fixed_version ? ` (was fixed in ${issue.fixed_version})` : ''}`);
+  const fresh = issues.get(issue.id);
+  await syncMessage(client, fresh, settings.get(issue.guild_id)?.channel_id);
+  afterAnswer(i, issue.id, async () => {
+    await threadSay(client, fresh, `⚠️ Reopened: a player says it is still broken${issue.fixed_version ? ` (it was fixed in \`${issue.fixed_version}\`${version ? `; they are on \`${version}\`` : ''})` : ''}.`);
+    if (text) await talkReport(client, fresh, { label: '⚠️ **Still broken**:', userId: i.user.id, text, platform: null, version });
+    await syncTalkThread(client, fresh);
+    await alertDevs(fresh, 'reopened');
+  });
+  refreshPanel(issue.guild_id);
+  return i.editReply(done('⚠️ **Thanks – the issue is open again and the developers have been told.** You\'ll get a message when it changes.'));
+}
+const id0 = (i) => i.customId.split(':')[0];
+
 async function changeStatus(issue, status, { version, note, userId, channelId, later }) {
   const old = issue.status;
   issues.setStatus(issue.id, status, userId, version, true);
@@ -763,7 +807,7 @@ async function changeStatus(issue, status, { version, note, userId, channelId, l
     if (STATUS_DM[status]) {
       const update = status === 'fixed' && fresh.fixed_version ? `\nUpdate to version \`${fresh.fixed_version}\` (or newer) to get the fix.` : '';
       const devNote = fresh.dev_note ? `\n> ${fresh.dev_note}` : '';
-      notifyReporters(client, fresh, `${STATUS_DM[status](`#${fresh.id} – ${trunc(fresh.title, 120)}`)}${update}${devNote}`).catch(() => {});
+      notifyReporters(client, fresh, `${STATUS_DM[status](`#${fresh.id} – ${trunc(fresh.title, 120)}`)}${update}${devNote}${status === 'fixed' ? '\n\n**Is it fixed for you?**' : ''}`, null, status === 'fixed' ? fixedButtons(fresh) : []).catch(() => {});
     }
     refreshPanel(fresh.guild_id);
   } else later(() => syncTalkThread(client, fresh)); // answering a click inside an archived thread reopens it: archive it again
@@ -774,7 +818,7 @@ async function changeStatus(issue, status, { version, note, userId, channelId, l
  * After a report is filed: the knowledge article a developer linked to its issue, plus the closest fuzzy matches of what
  * the player wrote, as embeds to show right under the confirmation. Returns [] when nothing fits.
  */
-async function articleHints(i, issue, text, kind) {
+async function articleHints(i, issue, text, kind, shown = []) {
   const pool = articles.list(i.guildId, { enabledOnly: true }).filter((a) => !a.draft);
   const found = [];
   const linked = pool.find((a) => a.id === issue.article_id);
@@ -782,7 +826,7 @@ async function articleHints(i, issue, text, kind) {
 
 🔗 ${linked.link}` : linked.body, source: 'Linked to this issue by the developers' });
   for (const m of suggest(text, pool, 3, kind, kbBoosts(i.guildId), await semanticScores(text, pool))) if (m.custom && !found.some((f) => f.id === m.id)) found.push(m);
-  const top = found.slice(0, 2);
+  const top = found.filter((f) => !shown.includes(f.id)).slice(0, 2); // not the ones they just said didn't help
   for (const m of top) bumpStat(i, m.id, 'shown');
   return top.map((m) => new EmbedBuilder().setColor(0xfee75c).setTitle(`📚 Might help while you wait: ${trunc(m.title, 200)}`).setDescription(trunc(m.fix, 4000)).setFooter({ text: `Source: ${m.source}` }));
 }
@@ -823,10 +867,10 @@ function samePreviewPayload(report, issue) {
   };
 }
 
-async function submitReport(i, { text, platform, version, evidence, kind = 'bug' }) {
+async function submitReport(i, { text, platform, version, area, evidence, kind = 'bug', shown = [] }) {
   rememberName(i);
   const cfg = cfgOf(i.guildId);
-  const res = fileReport({ guildId: i.guildId, userId: i.user.id, text, platform, version, kind, threshold: cfg.threshold });
+  const res = fileReport({ guildId: i.guildId, userId: i.user.id, text, platform, version, area, kind, threshold: cfg.threshold });
   await syncMessage(client, res.issue, cfg.channel_id);
   const ev = await attachEvidence(client, res.issue, i.user.id, res.reportId, evidence);
   const saved = ev.saved;
@@ -845,7 +889,7 @@ async function submitReport(i, { text, platform, version, evidence, kind = 'bug'
   const where = fresh.channel_id ? ` You can follow the discussion in <#${fresh.channel_id}>.` : '';
   const evidenceLine = (saved ? `\n📎 Saved ${countLine(saved)} with your report – only you and the developers can see them.` : '') + failNote(ev);
   const next = '\nYou\'ll get a message when its status changes. See everything under **My issues**.';
-  const hints = await articleHints(i, fresh, text, kind);
+  const hints = await articleHints(i, fresh, text, kind, shown);
   const alike = await similarIssues(res.reportId).catch((e) => { console.error(`Could not look for similar issues: ${e.message}`); return []; }); // the report is already saved: never fail it for this
 
   if (res.created) {
@@ -946,7 +990,7 @@ function confirmRemovePayload(issue, report) {
 
 const EVENT_LABEL = {
   created: '🆕 Reported', status: '🔄 Status', priority: '⚑ Priority', owner: '🙌 Owner',
-  merged: '🔀 Merged', article: '📚 Article', reopened: '⚠️ Reopened', rematched: '🔁 Report moved', edited: '✏️ Edited',
+  merged: '🔀 Merged', article: '📚 Article', reopened: '⚠️ Reopened', confirmed: '👍 Fix confirmed by a player', rematched: '🔁 Report moved', edited: '✏️ Edited',
 };
 function timeline(issueId, showActors, limit = 8) {
   const evs = events.forIssue(issueId, limit);
@@ -1037,6 +1081,7 @@ async function dropReport(i, issue, report) {
     await removeMessage(client, issue);
     return { issueDeleted: true };
   }
+  trelloCards.replace(issue.id); // its card carried the text
   await syncMessage(client, issues.get(issue.id), trackerChannel(i));
   return { issueDeleted: false };
 }
@@ -1256,7 +1301,8 @@ async function handleInteraction(i) {
 
 async function answerInteraction(i) {
   try {
-    if (!i.guildId) { // used in a private message: the bot only works inside a server
+    if (!i.guildId) { // used in a private message: only the buttons under "now fixed" work there
+      if (/^dm(ok|no):\d+$/.test(i.customId ?? '')) return await answerFixed(i);
       if (i.isRepliable?.() ?? true) await i.reply({ content: 'This only works inside a server, not in private messages.', flags: EPH });
       return;
     }
@@ -1338,58 +1384,27 @@ async function answerInteraction(i) {
     }
 
     // ----- reporting -----
-    if (i.isButton() && id === 'report') {
-      if (!settings.get(i.guildId)) return i.reply({ content: "This isn't ready yet – a server admin needs to run `/setup` first.", flags: EPH });
-      if (!canReport(i)) return noReportAccess(i);
-      const wait = cooldownLeft(i);
-      return wait ? i.reply(waitMsg(wait)) : show(i, reportTypePayload()); // from a hidden screen (e.g. an article) it replaces that screen
-    }
-    if (/^(rtype|rform|faq|faqp|faqno):install(:|$)/.test(id)) return show(i, installPayload()); // rform and faq…: messages from before install reports were replaced by the guides
-    // Step 2: the known problems for this type, straight away – no form before the list.
-    if (i.isButton() && id === 'rtype:bug') {
-      if (!canReport(i)) return noReportAccess(i);
-      resetDenied(i.user.id); // a new report starts clean
-      return show(i, faqFor(i, id.slice(6)));
-    }
-    if (i.isStringSelectMenu() && id.startsWith('faq:')) {
-      const kind = id.slice(4);
-      const entry = faqEntries(kind, articles.list(i.guildId, { enabledOnly: true })).find((e) => e.id === i.values[0]);
-      if (!entry) return i.update(faqFor(i, kind));
-      bumpStat(i, entry.id, 'shown');
-      return i.update(faqAnswerPayload(entry, kind));
-    }
-    if (i.isButton() && id.startsWith('faqp:')) {
-      const [, kind, page] = id.split(':');
-      return i.update(faqFor(i, kind === 'install' ? 'install' : 'bug', Number(page) || 0));
-    }
+    if (i.isButton() && id === 'report') return openReport(i);
+    // The other ids are on messages from before there was one form.
+    if (id === 'install' || /^(rtype|rform|faq|faqp|faqno):install(:|$)/.test(id)) return show(i, installPayload());
+    if (/^(rtype|rform|faq|faqp|faqno):bug(:|$)/.test(id)) return openReport(i);
     if (i.isButton() && id.startsWith('faqok:')) {
       const [, , ...rest] = id.split(':');
       bumpStat(i, rest.join(':'), 'helped');
+      heldReports.delete(i.user.id);
       return i.update({ content: 'Great, glad that helped! 🎉 No report was needed.', embeds: [], components: [] });
-    }
-    if (i.isButton() && id.startsWith('faqno:')) {
-      const [, kind, ...rest] = id.split(':');
-      bumpStat(i, rest.join(':'), 'denied');
-      denyAnswer(i.user.id, rest.join(':')); // drops to the end of the list, so the next best answer moves up
-      return i.update(faqFor(i, kind));
-    }
-    // "None of these" / "Still happening": open the form.
-    if (i.isButton() && id.startsWith('rform:')) {
-      if (!canReport(i)) return noReportAccess(i);
-      const [, kind, ...rest] = id.split(':');
-      const wait = cooldownLeft(i);
-      if (wait) return i.reply(waitMsg(wait));
-      if (rest.length) bumpStat(i, rest.join(':'), 'filed');
-      return i.showModal(reportModal(kind));
     }
     if (i.isModalSubmit() && (id === 'report:install' || id === 'report:bug')) {
       if (!canReport(i)) return noReportAccess(i);
+      const { text, links } = takeLinks(i.fields.getTextInputValue('text').trim());
+      let area = null;
+      try { area = i.fields.getStringSelectValues('area')[0]; } catch { /* a form opened before this question existed */ }
       const data = {
-        kind: id.slice(7),
-        text: i.fields.getTextInputValue('text').trim(),
+        kind: id.slice(7), text,
+        area: AREAS[area] ? area : null, // null = not sure
         platform: i.fields.getTextInputValue('platform').trim(),
         version: i.fields.getTextInputValue('version').trim(),
-        evidence: readEvidence(i),
+        evidence: readEvidence(i, links),
       };
       const wait = cooldownLeft(i);
       if (wait) return i.reply(waitMsg(wait));
@@ -1400,29 +1415,35 @@ async function answerInteraction(i) {
         // Does this look like a problem that has already been fixed? Say so first, and let them send the report anyway.
         const fixedMatch = findFixedMatch({ guildId: i.guildId, text: data.text, kind: data.kind, threshold: cfgOf(i.guildId).threshold }); // same text as fileReport, so "Still happening" lands on the issue just shown
         if (fixedMatch) {
-          pendingFixed.set(i.user.id, { data, exp: Date.now() + 30 * 60_000 });
+          heldReports.set(i.user.id, { data, exp: Date.now() + 30 * 60_000 });
           return await i.editReply(alreadyFixedPayload(fixedMatch));
         }
-        // The player already went through the known-problems list and chose to report: file it, no more searching.
+        const fixes = await quickFixes(i, data);
+        if (fixes.length) {
+          for (const f of fixes) bumpStat(i, f.id, 'shown');
+          heldReports.set(i.user.id, { data: { ...data, shown: fixes.map((f) => f.id) }, exp: Date.now() + 30 * 60_000 });
+          return await i.editReply(quickFixPayload(fixes));
+        }
         const payload = await submitReport(i, data); // (not inlined: submitReport may wrap i.editReply, so look it up afterwards)
         return await i.editReply(payload);
       } finally { filing.delete(i.user.id); }
     }
     if (i.isButton() && id.startsWith('fxok:')) {
-      pendingFixed.delete(i.user.id);
+      heldReports.delete(i.user.id);
       return i.update({ content: 'Great, glad that is sorted! 🎉 No report was needed.', embeds: [], components: [] });
     }
     if (i.isButton() && id.startsWith('fxsend:')) {
       if (!canReport(i)) return noReportAccess(i);
-      const p = pendingFixed.get(i.user.id);
+      const p = heldReports.get(i.user.id);
       if (!p || p.exp < Date.now()) return i.update({ content: 'That took a while, so your report was not kept. Open **Report a problem** to start again.', embeds: [], components: [] });
       const wait = cooldownLeft(i);
       if (wait) return i.reply(waitMsg(wait));
       if (filing.has(i.user.id)) return i.reply(busyMsg);
       filing.add(i.user.id);
       try {
-        pendingFixed.delete(i.user.id);
+        heldReports.delete(i.user.id);
         await deferHidden(i);
+        for (const shown of p.data.shown ?? []) bumpStat(i, shown, 'filed');
         const payload = await submitReport(i, p.data);
         return await i.editReply(payload);
       } finally { filing.delete(i.user.id); }
@@ -1519,20 +1540,26 @@ async function answerInteraction(i) {
     // ----- browsing -----
     if (i.isButton() && id === 'browse') return show(i, browsePayload(i, { s: OPEN, c: NONE, o: NONE, p: 0 }));
     if (i.isStringSelectMenu() && id.startsWith('bfs:')) {
-      const [c, o] = id.slice(4).split('|');
-      return i.update(browsePayload(i, { s: i.values[0], c, o, p: 0 }));
+      const [c, o, q] = id.slice(4).split('|');
+      return i.update(browsePayload(i, { s: i.values[0], c, o, p: 0, q }));
     }
     if (i.isStringSelectMenu() && id.startsWith('bfc:')) {
-      const [s, o] = id.slice(4).split('|');
-      return i.update(browsePayload(i, { s, c: i.values[0], o, p: 0 }));
+      const [s, o, q] = id.slice(4).split('|');
+      return i.update(browsePayload(i, { s, c: i.values[0], o, p: 0, q }));
     }
     if (i.isStringSelectMenu() && id.startsWith('bfo:')) {
-      const [s, c] = id.slice(4).split('|');
-      return i.update(browsePayload(i, { s, c, o: i.values[0], p: 0 }));
+      const [s, c, q] = id.slice(4).split('|');
+      return i.update(browsePayload(i, { s, c, o: i.values[0], p: 0, q }));
     }
     if (i.isButton() && id.startsWith('bfp:')) {
-      const [s, c, o, p] = id.slice(4).split('|');
-      return i.update(browsePayload(i, { s, c, o, p: Number(p) || 0 }));
+      const [s, c, o, p, q] = id.slice(4).split('|');
+      return i.update(browsePayload(i, { s, c, o, p: Number(p) || 0, q }));
+    }
+    if (id.startsWith('bfq:')) {
+      const [s, c, o, before] = id.slice(4).split('|');
+      if (i.isButton()) return i.showModal(searchModal(`${s}|${c}|${o}`, before));
+      const q = i.fields.getTextInputValue('q').replace(/[|`*]/g, ' ').replace(/\s+/g, ' ').trim();
+      return show(i, browsePayload(i, { s: q && s === OPEN ? NONE : s, c, o, p: 0, q })); // a search also finds what is already fixed
     }
     if (i.isButton() && id === 'bfn') return i.deferUpdate(); // the page counter
     if (i.isStringSelectMenu() && (id === 'bfv' || id.startsWith('bfv:'))) {
@@ -1749,8 +1776,7 @@ async function answerInteraction(i) {
       issues.setNote(issue.id, noteText, i.user.id);
       await syncMessage(client, issues.get(issue.id), trackerChannel(i));
       if (noteChanged) { // a note is a reply too: tell the players, not only when the status moves
-        notifyReporters(client, issues.get(issue.id), `💬 The developers left a note on **#${issue.id} – ${trunc(issue.title, 120)}**:
-> ${trunc(noteText, 900)}`).catch(() => {});
+        notifyReporters(client, issues.get(issue.id), noteDm(issue, noteText)).catch(() => {});
         refreshPanel(i.guildId);
       }
       if (noteChanged) await talkSay(client, issue, `💬 <@${i.user.id}> left a note (players were messaged): ${trunc(noteText, 900)}`);
@@ -2147,7 +2173,7 @@ async function answerInteraction(i) {
       switch (id) {
         case 'dev:menu': return show(i, devMenuPayload(i.guildId));
         case 'dev:settings': return show(i, settingsPayload(i.guildId));
-        case 'dev:dups': { await deferHidden(i); return i.editReply(dupPayload(i)); } // comparing many issues can take a few seconds
+        case 'dev:dups': { await deferHidden(i); return i.editReply(await dupPayload(i)); } // comparing many issues can take a few seconds
         case 'dev:articles': return show(i, articlesPayload(i.guildId));
         case 'dev:board': return show(i, boardPayload(i.guildId));
         case 'dev:threads': { // step 1: say what will happen
@@ -2235,7 +2261,7 @@ async function answerInteraction(i) {
         if (!skipped.has(i.user.id)) skipped.set(i.user.id, new Set());
         skipped.get(i.user.id).add(`${a}-${b}`);
       }
-      return i.editReply(dupPayload(i));
+      return i.editReply(await dupPayload(i));
     }
   } catch (err) {
     await failInteraction(i, err);
@@ -2332,8 +2358,7 @@ client.once('clientReady', async () => {
     }
     for (const cfg of settings.all()) refreshPanel(cfg.guild_id); // issues go quiet with time, so the count can change without any click
     try { const f = maybeBackup(); if (f) console.log(`Backup written: ${f}`); } catch (e) { console.error('Backup failed:', e.message); }
-    for (const [k, v] of denied) if (v.exp < Date.now()) denied.delete(k);
-    for (const [k, v] of pendingFixed) if (v.exp < Date.now()) pendingFixed.delete(k);
+    for (const [k, v] of heldReports) if (v.exp < Date.now()) heldReports.delete(k);
     for (const [k, t] of statSeen) if (t < Date.now()) statSeen.delete(k);
   };
   setTimeout(tick, 30_000);
@@ -2352,7 +2377,7 @@ client.once('clientReady', async () => {
   setInterval(() => { for (const cfg of settings.all()) if (cfg.panel_message_id) refreshPanel(cfg.guild_id); }, 60_000).unref?.();
 
   for (const id of wasSeen) await syncTalkThread(client, issues.get(id)).catch(() => {}); // their threads are still called "Seen · …"
-  startTrello(client, applyTrelloStatus); // game bugs <-> Trello board, if TRELLO_* is set
+  startTrello(client, { onMove: applyTrelloStatus, onRename: applyTrelloTitle, onReply: applyTrelloReply }); // game bugs <-> Trello board, if TRELLO_* is set
 
   // Self-update (AUTO_UPDATE=on): look for a newer version every 10 minutes; install it and restart.
   if (process.env.AUTO_UPDATE === 'on') {
@@ -2365,10 +2390,10 @@ client.once('clientReady', async () => {
 
 // The screens are exported so the tests can build every one of them (and catch Discord limit mistakes before a release).
 export {
-  panelPayload, devMenuPayload, reportTypePayload, reportModal, meTooModal, editModal, addEvidenceModal, noteModal, fixedModal,
-  faqPayload, faqAnswerPayload, browsePayload, settingsPayload, dupPayload, minePayload, trackPayload, articlesPayload, articleView,
+  panelPayload, devMenuPayload, reportModal, meTooModal, editModal, addEvidenceModal, noteModal, fixedModal,
+  browsePayload, settingsPayload, dupPayload, minePayload, trackPayload, articlesPayload, articleView,
   articleStats, articleModal, commands, timeline, failNote, canManageArticles, isDev, articleMenuPayload, client, failInteraction,
-  handleInteraction, threadWorkDone, applyTrelloStatus,
+  handleInteraction, threadWorkDone, applyTrelloStatus, applyTrelloTitle, applyTrelloReply, quickFixPayload, installPayload, searchModal, stillBrokenModal,
 };
 
 // A network blip (for example a DNS lookup failing right at startup) must not take the bot down: keep retrying.

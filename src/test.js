@@ -466,17 +466,7 @@ for (const p of [privacyPayload('123', 365), privacyPayload(null, 0), termsPaylo
 assert.ok(JSON.stringify(privacyPayload('123', 365)).includes('365 days'));
 assert.ok(JSON.stringify(privacyPayload('123', 0)).includes('/PRIVACY.md'));
 
-// ---- answers offered before a ticket form opens ----
-const { faqEntries } = await import('./kb.js');
-const installList = faqEntries('install');
-const bugList = faqEntries('bug');
-assert.ok(installList.some((e) => e.id === 'kb:quest_install_howto') && !installList.some((e) => e.id === 'kb:failed_to_load_level'));
-assert.ok(bugList.some((e) => e.id === 'kb:failed_to_load_level') && !bugList.some((e) => e.id === 'kb:quest_install_howto'));
-assert.ok(installList.length > 5 && bugList.length > 5);
-const withOwn = faqEntries('bug', [{ id: 9, title: 'Mine', body: 'Do X', link: 'https://example.com', symptoms: 's' }]);
-assert.equal(withOwn[0].id, 'a:9', "the server's own articles come first");
-assert.ok(withOwn[0].fix.includes('https://example.com'));
-assert.ok(new Set([...installList, ...bugList].map((e) => e.id)).size === installList.length + bugList.length, 'every answer is in exactly one list');
+
 
 // ---- one public message: new issues post nothing in the channel ----
 const { syncMessage } = await import('./service.js');
@@ -681,7 +671,7 @@ const fi = { guildId: 'g5', user: { id: 'viewer' } };
   const p1 = ui.browsePayload(view, { s: 'open', c: '-', o: '-', p: 1 });
   assert.equal(pick(p1)[0].options.length, 5, 'the second page holds the rest');
   assert.equal(nav(p1)[1].disabled, true, 'no Next on the last page');
-  assert.ok(nav(p1).length === 2 && /page 2 of 2/.test(p1.content), 'the page number is in the text, not on a button that does nothing');
+  assert.ok(nav(p1).length === 3 && nav(p1)[2].label === 'Search' && /page 2 of 2/.test(p1.content), 'the page number is in the text, not on a button that does nothing');
   assert.ok(!pick(p0)[0].options.some((o) => o.value === String(closedId)) && !pick(p1)[0].options.some((o) => o.value === String(closedId)), 'the fixed issue is not in the open list');
   const all = ui.browsePayload(view, { s: '-', c: '-', o: '-', p: 0 });
   assert.ok(pick(all)[0].options.some((o) => o.value === String(closedId)), 'Any status includes closed issues');
@@ -690,11 +680,12 @@ const fi = { guildId: 'g5', user: { id: 'viewer' } };
 const sampleIssue = issues.list('g5')[0];
 const sampleReport = R.forIssue(sampleIssue.id)[0];
 const screens = {
-  panel: ui.panelPayload(), devMenu: ui.devMenuPayload(), type: ui.reportTypePayload(),
-  reportBug: ui.reportModal('bug'), reportInstall: ui.reportModal('install', 'prefilled text'),
+  panel: ui.panelPayload(), devMenu: ui.devMenuPayload(), install: ui.installPayload(),
+  report: ui.reportModal(), reportFilled: ui.reportModal('prefilled text'), search: ui.searchModal('open|-|-', 'mic'), stillBroken: ui.stillBrokenModal(sampleIssue),
+  fixes: ui.quickFixPayload([1, 2, 3].map((n) => ({ id: `a:${n}`, title: 'T'.repeat(300), fix: 'x'.repeat(5000), source: 'Server knowledge base' }))),
   meToo: ui.meTooModal(sampleIssue), edit: ui.editModal(sampleReport), addEvidence: ui.addEvidenceModal(sampleReport), note: ui.noteModal(sampleIssue), fixed: ui.fixedModal(sampleIssue),
-  faqBug: ui.faqPayload('g5', 'bug'), faqInstall: ui.faqPayload('g5', 'install'), browse: ui.browsePayload(fi, { s: 'open', c: '-', o: '-', p: 0 }),
-  settings: ui.settingsPayload('g5'), dups: ui.dupPayload(fi), mine: ui.minePayload(fi), track: ui.trackPayload(fi, sampleIssue),
+  browseSearch: ui.browsePayload(fi, { s: 'cannot_reproduce', c: 'Matchmaking / Lobby', o: 'unassigned', p: 0, q: 'w'.repeat(40) }), browse: ui.browsePayload(fi, { s: 'open', c: '-', o: '-', p: 0 }),
+  settings: ui.settingsPayload('g5'), dups: await ui.dupPayload(fi), mine: ui.minePayload(fi), track: ui.trackPayload(fi, sampleIssue),
   articles: ui.articlesPayload('g5'), articleNew: ui.articleModal(null), card: renderIssue(sampleIssue), cardBack: renderIssue(sampleIssue, { back: 'browse' }),
   privacy: privacyPayload('1', 90), terms: termsPayload('1'), erase: erasePayload(), board: boardPayload('g5'), slash: ui.commands,
 };
@@ -704,10 +695,37 @@ for (const [name, screen] of Object.entries(screens)) {
   assert.ok(rowsOf.length <= 5, `${name}: at most 5 rows/fields`);
   assert.ok(rowsOf.every((r) => !r.components || r.components.length <= 5), `${name}: at most 5 buttons per row`);
 }
-const reportForm = JSON.parse(JSON.stringify(screens.reportBug));
+const reportForm = JSON.parse(JSON.stringify(screens.report));
 for (const field of reportForm.components) {
   assert.ok(field.label.length <= 45, `form label fits: ${field.label}`);
   assert.ok((field.description ?? '').length <= 100, `form hint fits: ${field.description}`);
+}
+
+assert.ok(JSON.parse(JSON.stringify(screens.fixes)).embeds.reduce((n, e) => n + e.title.length + e.description.length + e.footer.text.length, 0) <= 6000, 'three long fixes fit in one message');
+assert.ok(JSON.parse(JSON.stringify(screens.browseSearch)).components.flatMap((r) => r.components).every((c) => c.custom_id.length <= 100), 'the longest search fits in the button ids');
+
+// ---- links are taken out of the description ----
+{
+  const { takeLinks } = await import('./evidence.js');
+  assert.deepEqual(takeLinks('Crash, see https://imgur.com/a1. Happens daily'), { text: 'Crash, see . Happens daily', links: ['https://imgur.com/a1'] });
+  assert.equal(takeLinks('https://imgur.com/a1').text, '(see the attached links)');
+  assert.deepEqual(takeLinks('No links here'), { text: 'No links here', links: [] });
+}
+
+// ---- the duplicate review also finds issues that share no words but mean the same ----
+{
+  const E = await import('./embed.js'); const { duplicateReview, duplicatePairs: byWords } = await import('./service.js');
+  const mk = (text, kind = 'bug') => fileReport({ guildId: 'gdup', userId: text, threshold: 0.99, text, kind }).issue.id;
+  const a = mk('Nobody ever joins my queue'); const b = mk('Matchmaking search is endless'); mk('Snowballs are invisible'); mk('Endless matchmaking install', 'install');
+  const quiet = console.log; console.log = () => {};
+  E.setEmbedder(async (texts) => texts.map((t) => (/queue|matchmaking/i.test(t) ? [1, 0] : [0, 1]))); await E.warmEmbeddings();
+  const found = await duplicateReview('gdup');
+  const hit = found.find((p) => p.a === a && p.b === b);
+  assert.ok(!byWords('gdup').some((p) => p.a === a && p.b === b) && hit?.meaning > 0.9 && hit.score === 0, 'found by meaning only');
+  assert.ok(!found.some((p) => p.meaning && issues.get(p.a).kind !== issues.get(p.b).kind), 'never across types by meaning');
+  decisions.keepSeparate('gdup', a, b);
+  assert.ok(!(await duplicateReview('gdup')).some((p) => p.a === a && p.b === b), '"keep separate" is remembered');
+  E.setEmbedder(null); console.log = quiet;
 }
 
 // ---- the requester is named on the card; a wrongly matched report can be separated and the issue restored ----
