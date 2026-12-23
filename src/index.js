@@ -25,6 +25,7 @@ import { seedArticles } from './seed.js';
 import { exportCsv } from './export.js';
 import { backupNow, maybeBackup } from './backup.js';
 import { trunc } from './text.js';
+import { startTrello } from './trello.js';
 import { versionLabel } from './version.js';
 import { confirmUpdate, rollbackIfCrashLooping } from './updater.js';
 
@@ -2255,6 +2256,8 @@ client.once('clientReady', async () => {
 
   // Counts on the panel come straight from the database; re-check every minute so merges, removals, withdrawals and article changes show up too.
   setInterval(() => { for (const cfg of settings.all()) if (cfg.panel_message_id) refreshPanel(cfg.guild_id); }, 60_000).unref?.();
+
+  startTrello(); // copies game bugs to a Trello board, if TRELLO_* is set
 
   // Self-update (AUTO_UPDATE=on): look for a newer version every 10 minutes; install it and restart.
   if (process.env.AUTO_UPDATE === 'on') {

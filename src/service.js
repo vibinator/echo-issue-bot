@@ -1,5 +1,5 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
-import { articles, db, decisions, events, evidence, issues, prefs, reports, seen, settings, watchers } from './db.js';
+import { articles, db, decisions, events, evidence, issues, prefs, reports, seen, settings, trelloCards, watchers } from './db.js';
 import { refreshBoard } from './board.js';
 import { kindOfFile, kindOfLink, linkName } from './evidence.js';
 import { readStored, removeReportFiles, saveFromUrl } from './evidenceStore.js';
@@ -701,6 +701,7 @@ export async function eraseUser(client, guildId, userId) {
     if (total === 1 && devTouched) {
       reports.anonymize(r.id);
       issues.setTitle(issue.id, 'Details removed at the reporter\'s request');
+      trelloCards.replace(issue.id);
       anonymised++;
       touched.add(issue.id);
     } else if (total === 1) {
@@ -711,7 +712,7 @@ export async function eraseUser(client, guildId, userId) {
     } else {
       reports.delete(r.id);
       // the title was taken from the first report – re-derive it from what is left
-      if (wasFirst) issues.setTitle(issue.id, makeTitle(reports.earliest(issue.id).text));
+      if (wasFirst) { issues.setTitle(issue.id, makeTitle(reports.earliest(issue.id).text)); trelloCards.replace(issue.id); }
       removed++;
       touched.add(issue.id);
     }

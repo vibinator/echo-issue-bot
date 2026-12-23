@@ -10,6 +10,10 @@ services:
       DISCORD_TOKEN: "paste-your-bot-token-here"
       GUILD_ID: ""                                   # optional: your server ID (instant slash-command registration)
       AUTO_UPDATE: "on"                              # install new versions from GitHub automatically (checks every 10 min, then restarts)
+      # Optional: copy game bugs (never install issues) to a Trello board. See "Trello" in README.md.
+      # TRELLO_KEY: ""
+      # TRELLO_TOKEN: ""                             # secret, like the bot token
+      # TRELLO_BOARD_ID: ""                          # the code in the board's address: trello.com/b/<this>/...
     volumes:
       - echo-issue-data:/app/data                    # database + daily backups survive updates
       # To see the files in File Station instead, use a folder (and uncomment `user` below):
