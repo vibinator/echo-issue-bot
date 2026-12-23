@@ -220,6 +220,16 @@ export const issues = {
     `SELECT i.id, i.title || ' ' || COALESCE(GROUP_CONCAT(r.text, ' '), '') AS text
      FROM issues i LEFT JOIN reports r ON r.issue_id = i.id AND r.id != ? WHERE i.guild_id = ? AND (? IS NULL OR i.kind = ?) GROUP BY i.id`
   ).all(reportId, guild, kind, kind),
+  /** The same issues for matching a new report: issues with several reports also carry each report's text (`parts`, newest 20). `without`: a report to leave out. */
+  forMatching: (guild, kind = null, without = 0) => {
+    const parts = new Map();
+    for (const r of stmt(`SELECT r.issue_id, r.text FROM reports r JOIN issues i ON i.id = r.issue_id
+      WHERE i.guild_id = ? AND (? IS NULL OR i.kind = ?) AND r.id != ? ORDER BY r.id DESC`).all(guild, kind, kind, without)) {
+      const list = parts.get(r.issue_id);
+      if (!list) parts.set(r.issue_id, [r.text]); else if (list.length < 20) list.push(r.text);
+    }
+    return issues.withTextExcluding(guild, without, kind).map((d) => (parts.get(d.id)?.length > 1 ? { ...d, parts: parts.get(d.id) } : d));
+  },
   /** byDev: a developer did this (also when there is no Discord user to name, as with a card moved on Trello). */
   setStatus: (id, status, userId, fixedVersion, byDev = !!userId) => {
     stmt('UPDATE issues SET status = ?, handled_by = COALESCE(?, handled_by), updated_at = ?, dev_replied_at = CASE WHEN ? IS NULL THEN dev_replied_at ELSE ? END WHERE id = ?')

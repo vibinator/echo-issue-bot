@@ -259,6 +259,51 @@ let bobReportId; let bobR;
   check(issuesCh.threadsList.length === 0 && db.issues.list('G').length === 2, 'the separated issue is simply another entry in Known issues');
 }
 
+// ================================================================= 4b. the player says which issue theirs is
+console.log('4b. "same problem as…"');
+{
+  const { fileReport } = await import('./service.js');
+  const A = fileReport({ guildId: 'G', userId: 'p1', threshold: 0.99, text: 'Hoverboard race timer freezes at the last checkpoint' }).issue;
+  const zoe = person('zoe', { roles: [ROLE.users] });
+  db.settings.update('G', { threshold: 0.9 });
+  let r = await submit(zoe, panelScreen, 'report:bug', { text: 'The timer in the hoverboard race never stops counting', platform: '', version: '', links: '' });
+  db.settings.update('G', { threshold: 0.25 });
+  const mine = db.reports.byUser('G', 'zoe')[0]; const own = mine.issue_id;
+  check(own !== A.id && has(r.out.payload, /has been sent/) && has(r.out.payload, /same problem as one of these/), 'a new report is saved first, then the player is asked whether it is a known issue');
+  const menu = buttonsOf(r.out.payload).find((c) => c.custom_id === `same:${mine.id}`);
+  check(menu?.options.some((o) => o.value === String(A.id)) && !menu.options.some((o) => o.value === String(own)), 'the similar issue is offered, their own is not');
+  let bad = await choose(carol, r.screen, `same:${mine.id}`, [String(A.id)]);
+  check(has(bad.out.payload, /only change your own/), 'someone else cannot move it');
+  bad = await press(carol, r.screen, `sameok:${mine.id}:${A.id}`);
+  check(has(bad.out.payload, /only change your own/) && db.reports.get(mine.id).issue_id === own, '…nor confirm it');
+  r = await choose(zoe, r.screen, `same:${mine.id}`, [String(A.id)]);
+  check(has(r.out.payload, /Is this the same problem as yours/) && has(r.out.payload, /last checkpoint/) && db.reports.get(mine.id).issue_id === own, 'picking shows the issue first; nothing has moved');
+  const preview = r.screen;
+  r = await press(zoe, r.screen, `samepick:${mine.id}`);
+  check(buttonsOf(r.out.payload).some((c) => c.custom_id === `same:${mine.id}`), '"No" goes back to the list');
+  r = await press(zoe, preview, `sameok:${mine.id}:999999`);
+  check(has(r.out.payload, /no longer available/), 'an issue that is gone is handled');
+  r = await press(zoe, preview, `sameok:${mine.id}:${A.id}`);
+  check(has(r.out.payload, /now part of/) && db.reports.get(mine.id).issue_id === A.id && !db.issues.get(own), 'confirming moves the report and removes the duplicate');
+  r = await press(zoe, preview, `sameok:${mine.id}:${A.id}`);
+  check(has(r.out.payload, /already part of/), 'pressing it twice is harmless');
+  r = await press(zoe, r.screen, `trk:${A.id}`);
+  check(buttonsOf(r.out.payload).some((c) => c.custom_id === `samepick:${mine.id}`), 'My issues offers it later too');
+  await press(zoe, r.screen, `split:${mine.id}`); // undo
+  const again = db.reports.get(mine.id).issue_id;
+  check(again !== A.id, 'and it can be undone');
+  db.issues.setStatus(A.id, 'fixed', 'dev', '9.9');
+  r = await choose(zoe, preview, `same:${mine.id}`, [String(A.id)]);
+  check(has(r.out.payload, /marked fixed/), 'a fixed issue warns that it will be reopened');
+  db.issues.setOwner(again, 'dev');
+  r = await press(zoe, preview, `sameok:${mine.id}:${A.id}`);
+  check(has(r.out.payload, /can't be moved/) && db.issues.get(A.id).status === 'fixed', 'an issue developers already work on is not removed');
+  db.issues.setOwner(again, null);
+  r = await press(zoe, preview, `sameok:${mine.id}:${A.id}`);
+  check(has(r.out.payload, /reopened/) && db.issues.get(A.id).status === 'new', 'joining a fixed issue reopens it');
+  for (const x of db.reports.forIssue(A.id)) db.reports.delete(x.id); db.issues.delete(A.id); // leave the later sections as they were
+}
+
 // ================================================================= 5. cooldown
 console.log('5. cooldown');
 {
@@ -917,7 +962,7 @@ console.log('12b. security and unusual input');
 
 // ================================================================= 13. crawler: press every reachable control
 console.log('13. crawling every button, menu option and form');
-const SKIP = [/^legal:eraseok/, /^wdok:/, /^art:delok:/, /^dupm:/, /^mergeok:/, /^rmok:/, /^split:/, /^dev:backup/, /^dev:export/, /^dev:digest/, /^board:/, /^set_/];
+const SKIP = [/^legal:eraseok/, /^wdok:/, /^art:delok:/, /^dupm:/, /^mergeok:/, /^rmok:/, /^split:/, /^sameok:/, /^dev:backup/, /^dev:export/, /^dev:digest/, /^board:/, /^set_/];
 const FIELD = (c) => {
   if (c.type === 19) return null;
   const min = c.min_length ?? 0;

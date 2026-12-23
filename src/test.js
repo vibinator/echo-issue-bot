@@ -795,6 +795,33 @@ assert.equal(joins('it freezes and then quits when i load into an arena game'), 
 assert.equal(joins('voice chat randomly drops out when lots of players are speaking'), 1);
 assert.equal(joins('really bad ping and rubber banding while fighting'), 2);
 assert.equal(joins('the disc passes through the goal without scoring'), -1, 'unrelated reports are not grouped');
+// an issue with many differently worded reports still matches a new one that is just like ONE of them
+{
+  const REPORTS = ['Launcher tablet buttons ignore my finger', 'Pinch gesture opens wrong page near the locker', 'Tapping the store icon does nothing on Rift S', 'Scrolling the friends page jumps back to the top',
+    'Keyboard letters appear twice while typing a name', 'Settings slider snaps to zero after release', 'Wrist display stays dark until I restart', 'Notification bubble covers the invite button'];
+  const lumped = { id: 1, text: REPORTS.join(' ') };
+  const q = 'typing a name on the keyboard makes letters appear twice';
+  const others = GDOCS.map((d) => ({ ...d, id: d.id + 10 }));
+  const without = rankSimilar(q, [lumped, ...others])[0].score; const withParts = rankSimilar(q, [{ ...lumped, parts: REPORTS }, ...others])[0];
+  assert.ok(withParts.id === 1 && withParts.score > without + 0.15, `matching each report separately helps (${without.toFixed(2)} -> ${withParts.score.toFixed(2)})`);
+}
+// suggestions by meaning, with a stand-in for the model; and none of it when the model fails
+{
+  const { setEmbedder } = await import('./embed.js'); const { joinIssue, similarIssues } = await import('./service.js');
+  const SG = 'g-same'; const far = (await import('./service.js')).fileReport;
+  const a = far({ guildId: SG, userId: 's1', text: 'Queue timer climbs forever' }).issue;
+  far({ guildId: SG, userId: 's2', text: 'Chassis colours look washed out' });
+  const inst = far({ guildId: SG, userId: 's3', kind: 'install', text: 'Queue timer in the installer climbs' }).issue;
+  const n = far({ guildId: SG, userId: 's4', text: 'Nobody ever gets put with me' });
+  setEmbedder(async (texts) => texts.map((t) => (/queue|nobody/i.test(t) ? [1, 0] : [0, 1])));
+  assert.deepEqual((await similarIssues(n.reportId)).map((x) => x.id), [a.id], 'found by meaning without a shared word; install issues are never offered for a game bug');
+  setEmbedder(async () => { throw new Error('boom'); });
+  assert.deepEqual(await similarIssues(n.reportId), [], 'a failing model just means no suggestion by meaning');
+  assert.equal((await similarIssues(n.reportId, { all: true })).length, 2, 'the full list is still there');
+  setEmbedder(null);
+  assert.equal(joinIssue(n.reportId, inst.id), null, 'a bug cannot join an install issue');
+  assert.equal(joinIssue(n.reportId, a.id).fromDeleted, true); assert.equal(reports.stats(a.id).total, 2);
+}
 // words that merely look like known terms are not "corrected" into them
 assert.equal(joins('after the patch the beta build lost the same match'), -1);
 
