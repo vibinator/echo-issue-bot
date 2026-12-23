@@ -1,6 +1,4 @@
 target
 data
-node_modules
 .env
 .git
-src/*.js
