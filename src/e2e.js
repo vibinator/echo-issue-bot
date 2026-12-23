@@ -676,6 +676,7 @@ console.log('9a. attention');
   const no = await press(alice, panelScreen, `alert:open:${open.id}`);
   check(/developer/i.test(JSON.stringify(no.i.responses)), 'a player pressing that button is refused');
   const panel = ui.panelPayload('G');
+  check(/only for bugs in the game/.test(textOf(plain(panel))) && embedChars(plain(panel).embeds) <= 4096, 'the panel says it is not for install issues');
   check(buttonsOf(plain(panel)).some((c) => c.custom_id === 'dev:menu' && c.label === 'Developer' && c.style === 2), 'the public Developer button never shows how many need attention');
   const waitingN = db.issues.list('G').filter((x) => x.status === 'new').length;
   const seenN = db.issues.list('G').filter((x) => x.status === 'seen').length;

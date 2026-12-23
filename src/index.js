@@ -243,6 +243,8 @@ function panelPayload(guildId) {
     .setDescription([
       'Something not working? Let the developers know here.',
       '',
+      '⚠️ **This bot is only for bugs in the game. It can\'t help with install issues.**',
+      '',
       '📝 **Report a problem** – we\'ll first show quick fixes for common problems. If none help, you can send a report.',
       '',
       '📋 **Known issues** – see what has already been reported and how it\'s going.',
