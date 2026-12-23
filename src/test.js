@@ -287,7 +287,7 @@ const { boardPayload } = await import('./board.js');
 const board = boardPayload(G);
 assert.equal(board.embeds.length, 2);
 const names = board.embeds.flatMap((e) => e.toJSON().fields.map((f) => f.name));
-assert.deepEqual(names.map((n) => n.replace(/^\S+\s/, '').replace(/ \(\d+\)/, '')), ['New', 'Seen', 'Being fixed', 'Fixed', "Can't reproduce", "Won't fix"]);
+assert.deepEqual(names.map((n) => n.replace(/^\S+\s/, '').replace(/ \(\d+\)/, '')), ['New', 'Being fixed', 'Fixed', "Can't reproduce", "Won't fix"]);
 const newCol = board.embeds[0].toJSON().fields[0].value;
 assert.ok(newCol.includes(`#${mic.issue.id}`), 'open issues appear as cards in their column');
 assert.ok(board.components.length === 3, 'card picker + section picker + buttons (a card is moved from its own status menu)');
@@ -298,7 +298,7 @@ assert.ok(mineBoard.embeds[0].toJSON().fields.every((f) => f.value.startsWith('_
 {
   const W = 'gworst';
   let n = 0;
-  for (const st of ['new', 'seen', 'in_progress', 'fixed', 'cannot_reproduce', 'wont_fix']) {
+  for (const st of ['new', 'in_progress', 'fixed', 'cannot_reproduce', 'wont_fix']) {
     for (let k = 0; k < 10; k++) { // distinct, long-titled, owned, critical cards (reports with similar text would be grouped into one issue)
       const id = issues.create(W, `Issue number ${n} ${'wxyzqv'.repeat(14)} ${'ab'.repeat(30)}`, 'Other', 'critical');
       issues.setStatus(id, st, 'dev', st === 'fixed' ? '1.0' : undefined);
@@ -341,7 +341,7 @@ assert.ok(mineBoard.embeds[0].toJSON().fields.every((f) => f.value.startsWith('_
   const conf = confirmMovePayload(anyNew, 'in_progress', true);
   assert.ok(conf.content.includes('get a message'), 'the confirmation says players will be messaged');
   assert.ok(conf.components[0].components[0].data.custom_id === `bmv:${anyNew.id}:in_progress`, 'the Yes button carries the issue and target');
-  assert.ok(!confirmMovePayload(anyNew, 'seen', false).content.includes('get a message'), 'no message warning when nobody is told');
+  assert.ok(!confirmMovePayload(anyNew, 'new', false).content.includes('get a message'), 'no message warning when nobody is told');
 
   // answer health: shown often, mostly not helping -> flagged; too few views -> not
   kbStats.bump(W, 'kb:gpu_hang', 'helped');
@@ -940,7 +940,7 @@ assert.match(told[0], /isn't allowed to do that in this channel/, 'and the messa
   };
   const edit = (body) => rest.patch(Routes.channel('123456789012345678'), { body: { name: undefined, ...body } }); // as discord.js edits a thread
   const start = performance.now();
-  await edit({ name: 'Seen' });
+  await edit({ name: 'New' });
   await assert.rejects(edit({ name: 'Being fixed' }), (e) => e.sublimitTimeout >= 2000, 'a rename over the limit is refused, saying how long to wait');
   await edit({ archived: true });
   assert.ok(performance.now() - start < 1000, 'neither the refused rename nor archiving waits for the limit');
@@ -977,7 +977,7 @@ assert.ok(tokenize('Привет мир').length >= 2, 'Cyrillic words are kept'
   issues.setStatus(f.issue.id, 'new', null); // the bot itself (no developer) changes nothing visible to players
   assert.equal(seen.unread(iss(), 'pl1'), false, 'automatic changes are not developer replies');
 
-  issues.setStatus(f.issue.id, 'seen', 'dev1');
+  issues.setStatus(f.issue.id, 'in_progress', 'dev1');
   assert.equal(seen.unread(iss(), 'pl1'), true, 'a developer status change is an unread reply');
   assert.equal(seen.unread(iss(), 'pl2'), true, 'anyone who reported or follows it sees it as unread too');
   seen.mark(f.issue.id, 'pl1');

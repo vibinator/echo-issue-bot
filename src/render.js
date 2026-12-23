@@ -7,7 +7,6 @@ import { trunc } from './text.js';
 
 export const STATUSES = {
   new:               { label: 'New',                emoji: '🆕', color: 0x95a5a6 },
-  seen:              { label: 'Seen',               emoji: '👀', color: 0x3498db },
   in_progress:       { label: 'Being fixed',        emoji: '🛠️', color: 0xf39c12 },
   fixed:             { label: 'Fixed',              emoji: '✅', color: 0x2ecc71 },
   cannot_reproduce:  { label: "Can't reproduce",    emoji: '❓', color: 0x9b59b6 },

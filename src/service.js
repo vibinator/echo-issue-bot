@@ -361,7 +361,7 @@ export async function purgeEvidence(client, reportId) {
 
 // ---------- developer discussion threads (one per open issue, in the developer hub channel; players are NOT in them) ----------
 
-const OPEN_STATUSES = ['new', 'seen', 'in_progress'];
+const OPEN_STATUSES = ['new', 'in_progress'];
 const talkLocks = new Map();
 const threadWarned = new Map(); // `${guild}|${cause}` -> when that warning was last posted
 const unreachableWarned = new Set(); // closed issues' threads the bot can't reach: said once per run, not every hour
@@ -386,7 +386,7 @@ export function talkThreadWarning(issue, stage, e, hubId) {
   return `⚠️ Issue #${issue.id} is closed, but I couldn't archive its developer thread${where}: ${trunc(String(e?.message ?? e), 200)}.`;
 }
 
-/** Thread title: the status first, so the thread list reads like the board ("Seen · #10 title"). */
+/** Thread title: the status first, so the thread list reads like the board ("New · #10 title"). */
 export const talkName = (issue) => trunc(`${STATUSES[issue.status]?.label ?? issue.status} · #${issue.id} ${issue.title.replace(/\s+/g, ' ')}`, 100);
 
 /**
@@ -467,7 +467,7 @@ export async function openTalkThread(client, issue) {
 }
 
 /**
- * Keep the thread in step with the issue: New / Seen / Being fixed issues each have one (created automatically once a hub
+ * Keep the thread in step with the issue: New / Being fixed issues each have one (created automatically once a hub
  * channel is set); a closed issue's thread is archived unless another open issue still uses it. Serialised per issue so two
  * reports at once never make two threads. Never throws.
  */
@@ -607,7 +607,7 @@ export async function refreshThreads(client, guildId) {
 }
 
 /**
- * Process all earlier requests into threads: every New / Seen / Being fixed issue gets its thread (if missing) and has its history
+ * Process all earlier requests into threads: every New / Being fixed issue gets its thread (if missing) and has its history
  * posted into it (if not already); every existing thread is refreshed (see refreshThreads). Nobody is notified.
  * Returns { threads, histories, failed, refreshed, archived }.
  */
@@ -630,7 +630,7 @@ export async function processPrevious(client, guildId) {
 }
 
 const catchUps = new Map();
-/** True when some New / Seen / Being fixed issue still has no developer thread, or no history posted in it. */
+/** True when some New / Being fixed issue still has no developer thread, or no history posted in it. */
 export const threadsMissing = (guildId) => issues.list(guildId).some((x) => OPEN_STATUSES.includes(x.status) && (!x.talk_thread_id || !x.talk_history));
 
 /**

@@ -6,7 +6,7 @@ import { trunc } from './text.js';
 
 const DAY = 864e5;
 const MAX_CARDS = 6;
-const ACTIVE = ['new', 'seen', 'in_progress'];
+const ACTIVE = ['new', 'in_progress'];
 const DONE = ['fixed', 'cannot_reproduce', 'wont_fix'];
 
 function card(it, staleBefore) {

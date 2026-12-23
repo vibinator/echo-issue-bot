@@ -4,7 +4,7 @@ import {
   StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { semanticScores, warmEmbeddings } from './embed.js';
-import { articles, restoreArticles, db, decisions, events, evidence, issues, kbStats, prefs, reports, restoredFrom, seen, settings, summary, watchers } from './db.js';
+import { articles, restoreArticles, db, decisions, events, evidence, issues, kbStats, prefs, reports, restoredFrom, seen, settings, summary, watchers, wasSeen } from './db.js';
 import { erasePayload, privacyPayload, termsPayload, PRIVACY_URL, TERMS_URL } from './legal.js';
 import { CATEGORIES, INSTALL_CATEGORY } from './categories.js';
 import { PRIORITIES, STATUSES, person, renderIssue } from './render.js';
@@ -179,9 +179,9 @@ function attention(guildId) {
   const staleBefore = Date.now() - cfgOf(guildId).stale_days * 864e5;
   const list = issues.list(guildId);
   const fresh = list.filter((x) => x.status === 'new').length;
-  const stale = list.filter((x) => (x.status === 'seen' || x.status === 'in_progress') && x.updated_at < staleBefore).length;
-  const urgent = list.filter((x) => ['new', 'seen', 'in_progress'].includes(x.status) && ['critical', 'high'].includes(x.priority)).length;
-  const staleIds = new Set(list.filter((x) => (x.status === 'seen' || x.status === 'in_progress') && x.updated_at < staleBefore).map((x) => x.id));
+  const stale = list.filter((x) => x.status === 'in_progress' && x.updated_at < staleBefore).length;
+  const urgent = list.filter((x) => ['new', 'in_progress'].includes(x.status) && ['critical', 'high'].includes(x.priority)).length;
+  const staleIds = new Set(list.filter((x) => x.status === 'in_progress' && x.updated_at < staleBefore).map((x) => x.id));
   const followups = issues.followUps(guildId).filter((id) => !staleIds.has(id)).length; // a player wrote again after the last developer reply
   return { fresh, stale, urgent, followups, total: fresh + stale + followups, days: cfgOf(guildId).stale_days };
 }
@@ -235,7 +235,6 @@ function panelPayload(guildId) {
   const open = guildId ? issues.list(guildId) : [];
   const count = (...st) => open.filter((x) => st.includes(x.status)).length;
   const waiting = count('new');
-  const seenN = count('seen');
   const working = count('in_progress');
   const closed = count('fixed', 'cannot_reproduce', 'wont_fix');
   const kbCount = guildId ? articles.list(guildId).filter((a) => !a.draft).length : 0;
@@ -248,8 +247,7 @@ function panelPayload(guildId) {
       '📝 **Report a problem** – we\'ll first show quick fixes for common problems. If none help, you can send a report.',
       '',
       '📋 **Known issues** – see what has already been reported and how it\'s going.',
-      `• **${waiting}** new – not looked at yet`,
-      `• **${seenN}** seen by a developer`,
+      `• **${waiting}** new – not started yet`,
       `• **${working}** being fixed`,
       `• **${closed}** closed – fixed, can't reproduce or won't fix`,
       '',
@@ -289,7 +287,7 @@ const moreMenu = (id, placeholder, list) => row(new StringSelectMenuBuilder().se
 /** Everything developers need, one hidden menu behind a single button on the panel. */
 function devMenuPayload(guildId) {
   const a = guildId ? attention(guildId) : null;
-  const parts = a ? [a.fresh && `🆕 **${a.fresh}** new issue${a.fresh === 1 ? '' : 's'} nobody has looked at`, a.stale && `⏳ **${a.stale}** quiet for ${a.days}+ days`, a.followups && `💬 **${a.followups}** where a player wrote again after your last reply`, a.urgent && `🔴 **${a.urgent}** open with high or critical priority`].filter(Boolean) : [];
+  const parts = a ? [a.fresh && `🆕 **${a.fresh}** new issue${a.fresh === 1 ? '' : 's'} not started yet`, a.stale && `⏳ **${a.stale}** quiet for ${a.days}+ days`, a.followups && `💬 **${a.followups}** where a player wrote again after your last reply`, a.urgent && `🔴 **${a.urgent}** open with high or critical priority`].filter(Boolean) : [];
   return {
     content: `**🛠️ Developer menu** · bot ${versionLabel()} – only you can see this.\n${parts.length ? `⚠️ **Needs attention:** ${parts.join(' · ')}` : '✅ Nothing needs attention right now.'}`,
     embeds: [],
@@ -610,8 +608,8 @@ function browsePayload(i, f) {
   return { content, embeds: [], components };
 }
 
-/** Open (New / Seen / Being fixed) issues that have no private thread yet. */
-const pendingThreads = (guildId) => issues.list(guildId).filter((x) => ['new', 'seen', 'in_progress'].includes(x.status) && (!x.talk_thread_id || !x.talk_history));
+/** Open (New / Being fixed) issues that have no private thread yet. */
+const pendingThreads = (guildId) => issues.list(guildId).filter((x) => ['new', 'in_progress'].includes(x.status) && (!x.talk_thread_id || !x.talk_history));
 
 /** Make `channel` the developer hub: alerts + digest go there, the live board is posted there, and every open issue gets its thread. */
 async function applyHub(guildId, channel) {
@@ -1580,6 +1578,8 @@ async function answerInteraction(i) {
     }
 
     // ----- issue message: status / priority / owner -----
+    const picked = id.startsWith('status:') ? i.values?.[0] : /^(?:stbtn|bmv):\d+:(\w+)$/.exec(id)?.[1];
+    if (picked && !STATUSES[picked]) return i.reply({ content: 'That status no longer exists. Open the issue again to see the current choices.', flags: EPH }); // an old message
     if (i.isStringSelectMenu() && id.startsWith('status:')) {
       if (!isDev(i)) return devOnly(i, "change an issue's status");
       const issue = await loadIssue(i, idOf(i));
@@ -1673,7 +1673,7 @@ async function answerInteraction(i) {
       if (!isDev(i)) return devOnly(i, 'open the developer thread');
       const issue = await loadIssue(i, idOf(i));
       if (!issue) return;
-      if (!issue.talk_thread_id) return i.reply({ content: 'This issue has no developer thread (they are made for New / Seen / Being fixed issues once a **Developer hub** is set in ⚙️ Settings).', flags: EPH });
+      if (!issue.talk_thread_id) return i.reply({ content: 'This issue has no developer thread (they are made for New / Being fixed issues once a **Developer hub** is set in ⚙️ Settings).', flags: EPH });
       return i.reply({ content: `🧵 Developer thread for #${issue.id}: <#${issue.talk_thread_id}>\nPlayers are not in it. Notes you write on the issue, status changes and new player activity are posted there.`, flags: EPH });
     }
 
@@ -2143,7 +2143,7 @@ async function answerInteraction(i) {
           const noThread = todo.filter((x) => !x.talk_thread_id).length;
           return show(i, {
             content: todo.length
-              ? `🧵 **Process ${todo.length} previous issue${todo.length === 1 ? '' : 's'} into threads?**\nFor each New / Seen / Being fixed issue: ${noThread ? `create its thread in <#${cfgOf(i.guildId).board_channel_id}> (${noThread} missing), and ` : ''}post its history (reports, developer note, activity) into it. Players are not added and nobody is notified. This can take a few minutes.`
+              ? `🧵 **Process ${todo.length} previous issue${todo.length === 1 ? '' : 's'} into threads?**\nFor each New / Being fixed issue: ${noThread ? `create its thread in <#${cfgOf(i.guildId).board_channel_id}> (${noThread} missing), and ` : ''}post its history (reports, developer note, activity) into it. Players are not added and nobody is notified. This can take a few minutes.`
               : '✅ Every open issue has a thread and history. If you deleted some threads, press **Check and recreate** and any missing ones are made again with their history.',
             embeds: [], components: [row(btn('dev:threadsok', todo.length ? 'Yes, process them' : 'Check and recreate', '🧵', ButtonStyle.Success), btn('dev:menu', 'Developer menu', '⬅️'))],
           });
@@ -2338,6 +2338,7 @@ client.once('clientReady', async () => {
   // Counts on the panel come straight from the database; re-check every minute so merges, removals, withdrawals and article changes show up too.
   setInterval(() => { for (const cfg of settings.all()) if (cfg.panel_message_id) refreshPanel(cfg.guild_id); }, 60_000).unref?.();
 
+  for (const id of wasSeen) await syncTalkThread(client, issues.get(id)).catch(() => {}); // their threads are still called "Seen · …"
   startTrello(client, applyTrelloStatus); // game bugs <-> Trello board, if TRELLO_* is set
 
   // Self-update (AUTO_UPDATE=on): look for a newer version every 10 minutes; install it and restart.

@@ -80,10 +80,10 @@ for (const it of [found, lost]) { issues.setStatus(it.id, 'wont_fix', 'dev'); } 
 
 // what developers do on Trello is kept
 Object.assign(cardOf(mic), { idList: 'L-To Do - Client', idLabels: ['B-Backend'], desc: `Dev notes above\n${cardOf(mic).desc}\nand below` });
-reports.add(mic.id, 'u9', 'same here', 'Quest 3', null); issues.setStatus(mic.id, 'seen', 'dev');
+reports.add(mic.id, 'u9', 'same here', 'Quest 3', null);
 await syncTrello();
-assert.equal(cardOf(mic).idList, 'L-To Do - Client', 'New -> Seen does not drag a moved card back');
-assert.match(cardOf(mic).desc, /^Dev notes above\n[^]*Status: Seen[^]*Players affected: 2[^]*\nand below$/, 'their notes stay around the updated block');
+assert.equal(cardOf(mic).idList, 'L-To Do - Client', 'an update does not drag a moved card back');
+assert.match(cardOf(mic).desc, /^Dev notes above\n[^]*Status: New[^]*Players affected: 2[^]*\nand below$/, 'their notes stay around the updated block');
 assert.deepEqual(cardOf(mic).idLabels, ['B-Backend'], 'their label stays');
 assert.equal(mergeInfo('rewritten by a developer', 'x'), null);
 
@@ -104,11 +104,11 @@ await syncTrello(); assert.equal(board.cards.filter((c) => c.name.startsWith(`#$
 // merged away -> card removed; deleted on Trello by a person -> not brought back
 mergeIssues(disc.id, mic.id); await syncTrello(); assert.equal(cardOf(disc), undefined);
 board.cards.splice(board.cards.indexOf(cardOf(lag)), 1);
-issues.setStatus(lag.id, 'seen', 'dev'); await syncTrello(); issues.setStatus(lag.id, 'in_progress', 'dev'); await syncTrello();
+issues.setStatus(lag.id, 'in_progress', 'dev'); await syncTrello(); issues.setStatus(lag.id, 'fixed', 'dev'); await syncTrello();
 assert.equal(cardOf(lag), undefined);
 
 // erase my data: the card that carried the title is replaced, so the old title is not left in its history
-const gone = file('u-erase', 'Cosmetic decal skin vanishes from my locker'); issues.setStatus(gone.id, 'seen', 'dev'); await syncTrello();
+const gone = file('u-erase', 'Cosmetic decal skin vanishes from my locker'); issues.setStatus(gone.id, 'in_progress', 'dev'); await syncTrello();
 const before = cardOf(gone).id;
 await eraseUser({ channels: { fetch: async () => { throw new Error('none'); } } }, g, 'u-erase'); await syncTrello();
 assert.notEqual(cardOf(gone).id, before); assert.ok(!board.cards.some((c) => c.id === before)); assert.match(cardOf(gone).name, /Details removed/);
@@ -130,7 +130,7 @@ assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username
   move(it, 'To Do - Client'); await both(); assert.equal(status(it), 'in_progress', 'other lists change nothing');
   move(it, 'Done'); await both(); assert.equal(status(it), 'fixed');
   cardOf(it).dueComplete = true; await both(); assert.equal(status(it), 'fixed');
-  move(it, 'Discord Logged Bugs'); await both(); assert.equal(status(it), 'seen', 'back to the bugs list reopens'); assert.equal(cardOf(it).dueComplete, false, 'and unticks it');
+  move(it, 'Discord Logged Bugs'); await both(); assert.equal(status(it), 'new', 'back to the bugs list reopens'); assert.equal(cardOf(it).dueComplete, false, 'and unticks it');
   cardOf(it).dueComplete = true; await both(); assert.equal(status(it), 'fixed', 'ticking closes it'); assert.equal(cardOf(it).idList, 'L-Done', 'and the card goes to Done');
   assert.equal(moves.length, 4);
   issues.setStatus(it.id, 'new', null); await both();
@@ -163,5 +163,17 @@ const { privacyPayload } = await import('./legal.js');
 const text = () => privacyPayload('123456789012345678', 90).embeds[0].data.description;
 assert.match(text(), /Trello/); assert.ok(!text().includes('or sharing')); assert.ok(text().length <= 4096);
 delete process.env.TRELLO_TOKEN; assert.ok(!text().includes('Trello') && text().includes('no selling or sharing'));
+
+// updating from a version that had "Seen": those bugs are New, and their cards stay where people put them
+{
+  const { mkdtempSync } = await import('node:fs'); const { join } = await import('node:path'); const { tmpdir } = await import('node:os');
+  process.env.DB_PATH = join(mkdtempSync(join(tmpdir(), 'evr-seen-')), 'issues.db');
+  const before = await import('./db.js?before');
+  const id = before.issues.create('g', 'Old seen bug', 'Other'); before.issues.setStatus(id, 'seen', 'dev');
+  before.trelloCards.save(before.issues.get(id), 'card1', { name: 'n', info: 'i', status: 'seen' });
+  const after = await import('./db.js?after');
+  assert.deepEqual(after.wasSeen, [id]); assert.equal(after.issues.get(id).status, 'new'); assert.equal(after.trelloCards.get(id).status, 'new');
+  before.db.close(); after.db.close();
+}
 
 console.log('Trello tests passed.');

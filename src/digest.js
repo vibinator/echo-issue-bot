@@ -15,7 +15,7 @@ const fmt = (i) => `${(PRIORITIES[i.priority] ?? PRIORITIES.normal).emoji} **#${
 export function buildDigest(guildId, staleDays = 7) {
   const now = Date.now();
   const all = issues.list(guildId);
-  const open = all.filter((i) => ['new', 'seen', 'in_progress'].includes(i.status));
+  const open = all.filter((i) => ['new', 'in_progress'].includes(i.status));
   const newIssues = all.filter((i) => i.created_at >= now - 7 * DAY);
   const fixed = all.filter((i) => i.status === 'fixed' && i.fixed_at >= now - 7 * DAY);
   const top = [...open].sort((a, b) => b.reporters - a.reporters).slice(0, 5);
@@ -42,7 +42,7 @@ export function buildDigest(guildId, staleDays = 7) {
   return embed;
 }
 
-const ACTIVE = ['new', 'seen', 'in_progress'];
+const ACTIVE = ['new', 'in_progress'];
 
 /** DM each developer a short list of the issues they own that have gone quiet. Returns how many people were messaged. */
 export async function nudgeOwners(client, guildId) {

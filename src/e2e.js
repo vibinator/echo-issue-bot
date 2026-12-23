@@ -387,7 +387,7 @@ console.log('7. My issues');
 console.log('8. developer workflow');
 {
   const cardScreen = () => cardOf(aliceIssueId);
-  const blocked = [['status:%', 'select', ['seen'], /developers only/], ['prio:%', 'select', ['high'], /developers only/], ['assign:%', 'button', null, /developers only/],
+  const blocked = [['status:%', 'select', ['in_progress'], /developers only/], ['prio:%', 'select', ['high'], /developers only/], ['assign:%', 'button', null, /developers only/],
     ['note:%', 'button', null, /developers only/], ['merge:%', 'button', null, /developers only/], ['rmrep:%', 'button', null, /developers only/]];
   for (const [pattern, kind, values, re] of blocked) {
     const id = pattern.replace('%', aliceIssueId);
@@ -421,11 +421,19 @@ console.log('8. developer workflow');
     await ui.applyTrelloStatus(now, startedAs); await ui.threadWorkDone(); await new Promise((res) => setTimeout(res, 20));
   }
 
+  { // a message from before "Seen" was removed
+    const was = db.issues.get(aliceIssueId).status;
+    const old = await choose(dev, cardScreen(), `status:${aliceIssueId}`, ['seen']);
+    check(has(old.out.payload, /no longer exists/) && db.issues.get(aliceIssueId).status === was, 'the old Seen choice changes nothing and says why');
+    check(has((await press(dev, cardScreen(), `stbtn:${aliceIssueId}:seen`)).out.payload, /no longer exists/), '…also as a button in a thread');
+  }
+
   // DM opt-out respected
   db.prefs.setDmOff('alice', true); sim.dms.length = 0;
-  await choose(dev, cardScreen(), `status:${aliceIssueId}`, ['seen']);
+  await choose(dev, cardScreen(), `status:${aliceIssueId}`, [db.issues.get(aliceIssueId).status === 'in_progress' ? 'cannot_reproduce' : 'in_progress']);
   await new Promise((res) => setTimeout(res, 20));
   check(!sim.dms.some((d) => d.to === 'alice'), 'turning updates off stops the messages');
+  await choose(dev, cardScreen(), `status:${aliceIssueId}`, ['new']); // open again for what follows
   db.prefs.setDmOff('alice', false);
 
   // priority + assign
@@ -476,8 +484,8 @@ console.log('8. developer workflow');
   check(has(r.out.payload, /developers only/), 'a player cannot use the live board');
   r = await press(alice, cardScreen(), `talk:${aliceIssueId}`);
   check(has(r.out.payload, /developers only/), 'a player cannot open the developer thread');
-  const openIssues = db.issues.list('G').filter((x) => ['new', 'seen', 'in_progress'].includes(x.status));
-  check(openIssues.length > 0 && openIssues.every((x) => x.talk_thread_id), 'choosing the hub gives every New / Seen / Being fixed issue its own thread');
+  const openIssues = db.issues.list('G').filter((x) => ['new', 'in_progress'].includes(x.status));
+  check(openIssues.length > 0 && openIssues.every((x) => x.talk_thread_id), 'choosing the hub gives every New / Being fixed issue its own thread');
   r = await press(dev, panelScreen, 'dev:threads');
   check(has(r.out.payload, /has a thread and history/), 'the process-previous button has nothing left to do once everything is processed');
   const histOf = (iid) => hubCh.threadsList.find((t) => t.id === db.issues.get(iid).talk_thread_id).sent.filter((m) => /History so far/.test(JSON.stringify(plain(m.payload)))).length;
@@ -508,7 +516,7 @@ console.log('8. developer workflow');
   { // a status changed from INSIDE the thread redraws the thread's first message (the thread control), not an issue card
     const intro = { payload: plain(talk.sent[0].payload), ephemeral: false, id: talk.sent[0].id };
     const before = db.issues.get(aliceIssueId).status;
-    const target = before === 'seen' ? 'in_progress' : 'seen';
+    const target = before === 'new' ? 'in_progress' : 'new';
     const st = await press(dev, intro, `stbtn:${aliceIssueId}:${target}`, talk);
     check(db.issues.get(aliceIssueId).status === target && st.i.responses[0].type === 'deferUpdate', 'a status button in the thread changes the status (answering first)');
     check(st.out.type === 'editReply' && /^🧵 \*\*#/.test(st.out.payload.content ?? '') && !st.out.payload.embeds?.length && buttonsOf(st.out.payload).some((c) => c.custom_id === `stbtn:${aliceIssueId}:${before}`), 'the thread control is redrawn, now offering the previous status again');
@@ -548,7 +556,7 @@ console.log('8. developer workflow');
     talk.setName = function (n) { tries++; return setName.call(this, n); };
     const oldName = talk.name;
     sim.renameWait = 150;
-    for (const s of ['seen', 'in_progress', 'cannot_reproduce']) await set(s);
+    for (const s of ['new', 'in_progress', 'cannot_reproduce']) await set(s);
     check(tries === 1 && talk.name === oldName, `while Discord refuses renames the bot does not keep trying (${tries} tries)`);
     check(talk.archived, 'a closed issue is archived straight away, also while its rename has to wait');
     sim.renameWait = 0;
@@ -737,12 +745,11 @@ console.log('9a. attention');
   check(/only for bugs in the game/.test(textOf(plain(panel))) && embedChars(plain(panel).embeds) <= 4096, 'the panel says it is not for install issues');
   check(buttonsOf(plain(panel)).some((c) => c.custom_id === 'dev:menu' && c.label === 'Developer' && c.style === 2), 'the public Developer button never shows how many need attention');
   const waitingN = db.issues.list('G').filter((x) => x.status === 'new').length;
-  const seenN = db.issues.list('G').filter((x) => x.status === 'seen').length;
   const closedN = db.issues.list('G').filter((x) => ['fixed', 'cannot_reproduce', 'wont_fix'].includes(x.status)).length;
   const workingN = db.issues.list('G').filter((x) => x.status === 'in_progress').length;
   const kbN = db.articles.list('G').filter((a) => !a.draft).length;
   const panelText = JSON.stringify(plain(panel));
-  check(panelText.includes(`**${waitingN}** new – not looked at yet`) && panelText.includes(`**${seenN}** seen by a developer`) && panelText.includes(`**${workingN}** being fixed`) && panelText.includes(`**${closedN}** closed`), `the panel shows ${waitingN} new, ${seenN} seen, ${workingN} being fixed and ${closedN} closed`);
+  check(panelText.includes(`**${waitingN}** new – not started yet`) && !/seen by/.test(panelText) && panelText.includes(`**${workingN}** being fixed`) && panelText.includes(`**${closedN}** closed`), `the panel shows ${waitingN} new, ${workingN} being fixed and ${closedN} closed`);
   check(panelText.includes(`**${kbN}** written by the team`) && panelText.includes(`**${KB.length}** built-in answers`), `the panel shows ${kbN} stored knowledge articles`);
   const menu = await press(dev, panelScreen, 'dev:menu');
   check(has(menu.out.payload, /Needs attention/) && labelsOf(menu.out.payload).some((l) => /Board \(\d+ new\)/.test(l)), 'the developer menu says what needs attention and the Board button shows the new count');
@@ -889,7 +896,7 @@ console.log('12. robustness');
   check(issuesCh.threadsList.length === 0 && issuesCh.sent.length === 0, 'and nothing is posted in the channel');
 
   // stale buttons (things that were deleted since the menu was drawn) fail politely
-  for (const [kind, id, who, values] of [['button', 'evall:99999', dev], ['button', 'follow:99999', alice], ['select', 'status:99999', dev, ['seen']], ['button', 'assign:99999', dev],
+  for (const [kind, id, who, values] of [['button', 'evall:99999', dev], ['button', 'follow:99999', alice], ['select', 'status:99999', dev, ['in_progress']], ['button', 'assign:99999', dev],
     ['button', 'wd:99999', alice], ['button', 'rematch:99999', alice], ['button', 'edit:99999', alice], ['button', 'split:99999', alice], ['button', 'keep:99999', alice],
     ['button', 'trk:99999', alice], ['select', 'mine_view', alice, ['99999']], ['select', 'bfv', alice, ['99999']], ['button', 'art:edit:99999', dev], ['button', 'dupm:99999:99998', dev],
     ['select', 'faq:bug', alice, ['kb:does_not_exist']], ['button', 'history:99999', alice], ['button', 'mkart:99999', dev]]) {

@@ -10,11 +10,10 @@ const env = (k, fallback = '') => process.env[k]?.trim() || fallback;
 const twoWay = () => env('TRELLO_TWO_WAY').toLowerCase() !== 'off';
 export const trelloEnabled = () => !!(env('TRELLO_KEY') && env('TRELLO_TOKEN') && env('TRELLO_BOARD_ID'));
 
-const OPEN = ['new', 'seen', 'in_progress'];
+const OPEN = ['new', 'in_progress'];
 /** Which list a status belongs in; null = the card is archived. */
 const listFor = (status) => ({
   new: env('TRELLO_LIST_BUGS', 'Discord Logged Bugs'),
-  seen: env('TRELLO_LIST_BUGS', 'Discord Logged Bugs'),
   in_progress: env('TRELLO_LIST_DOING', 'Doing'),
   fixed: env('TRELLO_LIST_DONE', 'Done'),
 })[status] ?? null;
@@ -169,7 +168,7 @@ function askedFor(board, row, card, it) {
   if (card.idList === row.list_id) return null;
   const list = board.listName(card.idList);
   if (listFor(it.status) && same(listFor(it.status), list)) return null; // the list its status belongs in anyway
-  return ['fixed', 'in_progress', 'seen'].find((s) => same(listFor(s), list)) ?? null; // other lists (To Do, Untested…) mean nothing here
+  return ['fixed', 'in_progress', 'new'].find((s) => same(listFor(s), list)) ?? null; // other lists (To Do, Untested…) mean nothing here
 }
 
 /** Pass on what people did on the board. Archived and deleted cards change nothing. Returns how many issues changed. */

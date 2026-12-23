@@ -158,6 +158,11 @@ db.exec(`CREATE TABLE IF NOT EXISTS trello_cards (
 addColumn('trello_cards', 'list_id', 'TEXT');   // where the card was, and whether it was ticked, when the bot last looked:
 addColumn('trello_cards', 'ticked', 'INTEGER NOT NULL DEFAULT 0'); // anything different now was done by a person on Trello
 
+// The "Seen" status was removed: those issues are New again. Their cards' remembered status changes too, so no card is moved for it.
+export const wasSeen = db.prepare("SELECT id FROM issues WHERE status = 'seen'").all().map((r) => r.id);
+db.exec("UPDATE issues SET status = 'new' WHERE status = 'seen'");
+db.exec("UPDATE trello_cards SET status = 'new' WHERE status = 'seen'");
+
 // Compiling SQL text costs more than running most of these small queries, so each distinct query is compiled once and reused.
 const statements = new Map();
 function stmt(text) {
@@ -248,7 +253,7 @@ export const issues = {
   ).run(note, userId, now(), note, now(), id),
   /** Open issues where a player wrote or edited a report after the developers' last reply (so it is waiting on them again). */
   followUps: (guild) => stmt(
-    `SELECT i.id FROM issues i WHERE i.guild_id = ? AND i.status IN ('seen', 'in_progress', 'cannot_reproduce') AND i.dev_replied_at IS NOT NULL
+    `SELECT i.id FROM issues i WHERE i.guild_id = ? AND i.status IN ('in_progress', 'cannot_reproduce') AND i.dev_replied_at IS NOT NULL
      AND (SELECT MAX(MAX(r.created_at, COALESCE(r.edited_at, 0))) FROM reports r WHERE r.issue_id = i.id) > i.dev_replied_at`
   ).all(guild).map((r) => r.id),
   setMessage: (id, channel, message) => stmt('UPDATE issues SET channel_id = ?, message_id = ? WHERE id = ?').run(channel, message, id),
