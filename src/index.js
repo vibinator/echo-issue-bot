@@ -242,7 +242,7 @@ function panelPayload(guildId) {
     .setDescription([
       'Something not working? Let the developers know here.',
       '',
-      '⚠️ **This bot is only for bugs in the game. It can\'t help with install issues.**',
+      '⚠️ **This bot is only for bugs in the game.** Need help installing? Press **Report a problem**, then **Install issue**, for the install guides.',
       '',
       '📝 **Report a problem** – we\'ll first show quick fixes for common problems. If none help, you can send a report.',
       '',
@@ -345,9 +345,21 @@ const reportModal = (kind = 'bug', prefill = '') => new ModalBuilder().setCustom
 
 /** Step 1 of reporting: is it an install problem or a bug in the game? */
 const reportTypePayload = () => ({
-  content: '**What kind of problem do you have?**\n🔧 **Install issue** – you can\'t install, update or download Echo VR (or its installer / launcher)\n🐞 **Bug in game** – something goes wrong while you\'re playing',
+  content: '**What kind of problem do you have?**\n🔧 **Install issue** – you need help installing Echo VR: opens the install guides\n🐞 **Bug in game** – something goes wrong while you\'re playing',
   embeds: [],
   components: [row(btn('rtype:install', 'Install issue', '🔧', ButtonStyle.Primary), btn('rtype:bug', 'Bug in game', '🐞', ButtonStyle.Primary))],
+});
+
+/** "Install issue" sends no report: it points to the guides on the website. */
+const INSTALL_GUIDES = [
+  ['Standalone (no PC)', '🥽', 'https://echovrce.com/install/standalone-quest', 'install straight on your Quest'],
+  ['Standalone (with PC)', '🔌', 'https://echovrce.com/install/standalone-pcvr', 'install on your Quest using a PC'],
+  ['PCVR', '🖥️', 'https://echovrce.com/install/pc-install', 'install and play on your PC'],
+];
+const installPayload = () => ({
+  content: `**🔧 Need help installing Echo VR?** Pick the guide for how you play:\n${INSTALL_GUIDES.map(([label, emoji, , what]) => `${emoji} **${label}** – ${what}`).join('\n')}\n\n_If the website opens on its home page, press **Install Guide** there._`,
+  embeds: [],
+  components: [row(...INSTALL_GUIDES.map(([label, emoji, url]) => new ButtonBuilder().setLabel(label).setEmoji(emoji).setStyle(ButtonStyle.Link).setURL(url))), row(btn('report', 'Back', '⬅️'))],
 });
 
 /**
@@ -1332,8 +1344,9 @@ async function answerInteraction(i) {
       const wait = cooldownLeft(i);
       return wait ? i.reply(waitMsg(wait)) : show(i, reportTypePayload()); // from a hidden screen (e.g. an article) it replaces that screen
     }
+    if (/^(rtype|rform|faq|faqp|faqno):install(:|$)/.test(id)) return show(i, installPayload()); // rform and faq…: messages from before install reports were replaced by the guides
     // Step 2: the known problems for this type, straight away – no form before the list.
-    if (i.isButton() && (id === 'rtype:install' || id === 'rtype:bug')) {
+    if (i.isButton() && id === 'rtype:bug') {
       if (!canReport(i)) return noReportAccess(i);
       resetDenied(i.user.id); // a new report starts clean
       return show(i, faqFor(i, id.slice(6)));
