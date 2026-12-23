@@ -680,7 +680,7 @@ const fi = { guildId: 'g5', user: { id: 'viewer' } };
 const sampleIssue = issues.list('g5')[0];
 const sampleReport = R.forIssue(sampleIssue.id)[0];
 const screens = {
-  panel: ui.panelPayload(), devMenu: ui.devMenuPayload(), install: ui.installPayload(),
+  panel: ui.panelPayload(), mySettings: ui.mySettingsPayload(fi), devMenu: ui.devMenuPayload(), install: ui.installPayload(),
   report: ui.reportModal(), reportFilled: ui.reportModal('prefilled text'), search: ui.searchModal('open|-|-', 'mic'), stillBroken: ui.stillBrokenModal(sampleIssue), dmReply: ui.replyModal(sampleIssue), dmClose: ui.solvedModal(sampleIssue, false), dmSolved: ui.solvedModal(sampleIssue, true),
   fixes: ui.quickFixPayload([1, 2, 3].map((n) => ({ id: `a:${n}`, title: 'T'.repeat(300), fix: 'x'.repeat(5000), source: 'Server knowledge base' }))),
   meToo: ui.meTooModal(sampleIssue), edit: ui.editModal(sampleReport), addEvidence: ui.addEvidenceModal(sampleReport), note: ui.noteModal(sampleIssue), fixed: ui.fixedModal(sampleIssue),
@@ -1117,3 +1117,17 @@ assert.equal(makeTitle('Sorry if this is known. Hey all. Audio cuts out when som
 assert.equal(makeTitle('Crash.'), 'Crash.', 'a very short report still gets a title');
 
 console.log('All tests passed.');
+
+// ---- found in the review of December 2026 ----
+{
+  const { detectCategory: cat } = await import('./categories.js'); const { eraseUser: erase, splitReport: split } = await import('./service.js'); const { vectors: vec } = await import('./db.js');
+  for (const t of ["I can't change my name tag", 'The flag is the wrong colour', 'Jumping feels odd', 'My friends on Discord cannot see me']) assert.equal(cat(t, ['Install / Setup']), 'Other', t);
+  for (const [t, c] of [['The game crashes', 'Crash / Freeze'], ['it is freezing', 'Crash / Freeze'], ['it hangs', 'Crash / Freeze'], ['so laggy, everything is lagging', 'Network / Lag'], ['My mics are muted', 'Audio / Voice'], ['black screen', 'Crash / Freeze']]) assert.equal(cat(t), c, t);
+  const R = 'review'; const links = '(see the attached links)';
+  assert.notEqual(fileReport({ guildId: R, userId: 'a', text: links }).issue.id, fileReport({ guildId: R, userId: 'b', text: links }).issue.id, 'two reports with only links are not the same problem');
+  const it = fileReport({ guildId: R, userId: 'a', text: 'Gravity gun beam points sideways' }).issue; const other = reports.add(it.id, 'b', 'Voice chat is silent', null, null);
+  const { fresh } = split(other); assert.equal(events.forIssue(fresh.id)[0].kind, 'created', 'a separated issue has a history');
+  reports.add(it.id, 'c', 'Beam bent', null, null); events.add(it.id, 'edited', 'dev', 'title “Gravity gun beam points sideways” → “Beam”'); vec.set(`i:${it.id}`, 'x', new Uint8Array(4));
+  await erase({ channels: { fetch: async () => { throw new Error('none'); } } }, R, 'a');
+  assert.ok(!JSON.stringify(events.forIssue(it.id)).includes('Gravity')); assert.equal(vec.get(`i:${it.id}`), undefined, 'nothing is left of erased words');
+}

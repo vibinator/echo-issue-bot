@@ -3,6 +3,9 @@ export const KIND_EMOJI = { image: '🖼️', video: '🎥', log: '📄', file: 
 
 const URL_RE = /https?:\/\/[^\s<>"'`]+/gi;
 
+/** What a report says when it was nothing but links: there are no words to compare, so it never joins another issue by itself. */
+export const ONLY_LINKS = '(see the attached links)';
+
 /** Take the links out of what a player wrote: the text is shown to everyone, links only to them and the developers. */
 export function takeLinks(text = '') {
   const links = extractLinks(text);
@@ -10,7 +13,7 @@ export function takeLinks(text = '') {
     const url = raw.replace(/[.,;:!?)\]}]+$/, '');
     return links.includes(extractLinks(url)[0]) ? raw.slice(url.length) : raw;
   }).replace(/[ \t]{2,}/g, ' ').trim();
-  return { text: /[a-z0-9]/i.test(rest) || !links.length ? rest : '(see the attached links)', links };
+  return { text: /[a-z0-9]/i.test(rest) || !links.length ? rest : ONLY_LINKS, links };
 }
 
 /** Pull up to `max` unique http(s) URLs out of free text. */

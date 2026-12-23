@@ -13,7 +13,7 @@ const board = {
   labels: ['Servers', 'Backend', 'Client', 'Website'].map((name) => ({ id: `B-${name}`, name })),
   cards: ['BACKEND', 'CLIENT', 'SERVER', 'WEBSITE'].map((n, i) => ({ id: `S-${n}`, name: `━━ ${n} BUGS ━━`, desc: '', idList: 'L-Discord Logged Bugs', idLabels: [], pos: (i + 1) * 1000, closed: false })),
 };
-let calls = []; let failWith = 0; let failComments = false; let n = 0;
+let calls = []; let failWith = 0; let failComments = false; let n = 0; let activity = null; let refuse = null;
 const comments = []; let clock = Date.parse('2026-01-01');
 const comment = (cardId, text) => comments.push({ date: new Date(clock += 1000).toISOString(), data: { text, card: { id: cardId } } });
 const place = (pos, idList) => {
@@ -27,10 +27,11 @@ globalThis.fetch = async (url, { method, headers, body }) => {
   assert.ok(!url.includes('SECRET') && headers.Authorization.includes('SECRET'), 'the token travels in a header, never in the address');
   const reply = (status, json) => ({ ok: status < 300, status, json: async () => structuredClone(json) });
   if (failWith) return reply(failWith);
-  if (p === '/boards/XYZ') return reply(200, { id: 'full' });
+  if (refuse && data?.name?.includes(refuse)) return reply(400);
+  if (p === '/boards/XYZ') return reply(200, { id: 'full', ...(activity ? { dateLastActivity: activity } : {}) });
   if (p === '/boards/full/lists') return reply(200, board.lists);
   if (p === '/boards/full/labels') return reply(200, board.labels);
-  if (p === '/boards/full/cards/all') return reply(200, board.cards);
+  if (p === '/boards/full/cards/all') return reply(200, board.cards.map((c) => (u.searchParams.get('fields').includes('desc') ? c : { ...c, desc: undefined })));
   if (p === '/boards/full/actions') {
     if (failComments) return reply(500);
     const since = Date.parse(u.searchParams.get('since') ?? 0);
@@ -91,7 +92,7 @@ Object.assign(cardOf(mic), { idList: 'L-To Do - Client', idLabels: ['B-Backend']
 reports.add(mic.id, 'u9', 'same here', 'Quest 3', null);
 await syncTrello();
 assert.equal(cardOf(mic).idList, 'L-To Do - Client', 'an update does not drag a moved card back');
-assert.match(cardOf(mic).desc, /^Dev notes above\n[^]*Status:\*\* \S+ New[^]*Players affected:\*\* 2[^]*\nand below$/, 'their notes stay around the updated block');
+assert.match(cardOf(mic).desc, /^Dev notes above\n[^]*Category:\*\* [^]*Players affected:\*\* 2[^]*\nand below$/, 'their notes stay around the updated block');
 assert.deepEqual(cardOf(mic).idLabels, ['B-Backend'], 'their label stays');
 assert.equal(mergeInfo('rewritten by a developer', 'x'), null);
 
@@ -134,7 +135,7 @@ assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username
   await both(); await both();
   assert.deepEqual(moves, [], 'the bot does not react to its own changes');
 
-  move(it, 'Doing'); await both(); assert.equal(status(it), 'in_progress'); assert.match(cardOf(it).desc, /Status:\*\* \S+ Being fixed/);
+  move(it, 'Doing'); await both(); assert.equal(status(it), 'in_progress'); assert.doesNotMatch(cardOf(it).desc, /Status:|Priority:/);
   move(it, 'To Do - Client'); await both(); assert.equal(status(it), 'in_progress', 'other lists change nothing');
   move(it, 'Done'); await both(); assert.equal(status(it), 'fixed');
   cardOf(it).dueComplete = true; await both(); assert.equal(status(it), 'fixed');
@@ -250,6 +251,28 @@ assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username
   assert.notEqual(cardOf(it).id, old, 'erasing removes the comment with the card');
   replies.add(it.id, 'u60', 'reply', 'lost'); const id = cardOf(it).id; failWith = 404; const error = console.error; console.error = () => {}; await syncTrello(); console.error = error; failWith = 0;
   assert.equal(replies.forTrello(g).length, 0, 'one that Trello refuses does not hold up the rest'); assert.equal(cardOf(it).id, id);
+}
+
+// ---------- as little traffic as possible ----------
+{
+  const handlers = { onMove: async () => {}, onRename: async () => {}, onReply: async () => 'ok' };
+  setTrelloWait(0); await syncTrello(handlers); await syncTrello(handlers);
+  activity = '2026-02-01T00:00:00.000Z'; await syncTrello(handlers); calls = []; await syncTrello(handlers); await syncTrello(handlers);
+  assert.deepEqual(calls.map((c) => c.p), ['/boards/XYZ', '/boards/XYZ'], 'a quiet board costs one small question per check');
+  activity = '2026-02-01T00:01:00.000Z'; calls = []; await syncTrello(handlers); assert.ok(calls.length >= 5, 'any activity: it is read');
+  failComments = true; activity = '2026-02-01T00:02:00.000Z'; await assert.rejects(syncTrello(handlers)); failComments = false; calls = []; await syncTrello(handlers); assert.ok(calls.length >= 5, 'a failed check is not taken for done');
+  const before = file('u70', 'Tablet screen shows Refusemenow upside down'); const after = file('u71', 'Hoverboard race timer keeps counting after the finish');
+  const error = console.error; let said = 0; console.error = () => { said++; }; refuse = 'Refusemenow'; await syncTrello(handlers); await syncTrello(handlers); console.error = error;
+  assert.ok(cardOf(after), 'one refused card does not hold up the others'); assert.equal(said, 1, 'and is mentioned once'); refuse = null; issues.setTitle(before.id, 'Tablet upside down'); await syncTrello(handlers); assert.ok(cardOf(before));
+  replies.add(after.id, 'u71', 'reply', 'On Quest 3'); await syncTrello(); const had = comments.length; trelloCards.replace(after.id); await syncTrello(); await syncTrello();
+  assert.equal(comments.length, had + 1, "players' answers move to a replaced card"); assert.equal(comments.at(-1).data.card.id, cardOf(after).id);
+  activity = null;
+}
+{ // erased and back again: the username is looked up again
+  let looked = 0; setTrelloLookup(async () => { looked++; return 'back_again'; });
+  file('u80', 'Trophy cabinet door never closes'); await syncTrello(); await syncTrello(); assert.equal(looked, 1);
+  await eraseUser({ channels: { fetch: async () => { throw new Error('none'); } } }, g, 'u80');
+  const it = file('u80', 'Podium lights are flashing green'); await syncTrello(); assert.equal(looked, 2); assert.match(cardOf(it).desc, /`back_again`/);
 }
 
 // ---------- the warning in the Developer menu ----------

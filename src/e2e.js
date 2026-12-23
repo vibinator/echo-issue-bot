@@ -153,6 +153,12 @@ console.log('2. access control on the panel');
   check(has(r.out.payload, /developers only/), 'a stranger cannot open the Developer menu');
   r = await press(alice, panelScreen, 'dev:menu');
   check(has(r.out.payload, /developers only/), 'a normal player cannot open the Developer menu');
+  check(!labelsOf(panelScreen.payload).includes('Developer') && labelsOf(panelScreen.payload).includes('Settings'), 'the panel has Settings instead of a Developer button');
+  for (const [who, label] of [[alice, null], [outsider, null], [editor, 'Knowledge articles'], [dev, 'Developer tools']]) {
+    r = await press(who, panelScreen, 'settings');
+    check(['Turn update messages off', 'Data & privacy', 'Terms of use', 'Delete my data', label].filter(Boolean).join() === labelsOf(r.out.payload).join(), `Settings shows ${who.id} what they may use: ${labelsOf(r.out.payload)}`);
+  }
+  r = await press(dev, r.screen, 'dev:menu'); check(r.out.type === 'update' && labelsOf(r.out.payload).includes('Back'), '…and Developer tools opens in place, with a way back');
   r = await press(alice, panelScreen, 'dev:articles');
   check(has(r.out.payload, /can only be changed by developers/), 'a normal player cannot open the article tools');
   r = await press(alice, panelScreen, 'kb:browse');
@@ -171,14 +177,14 @@ console.log('2. access control on the panel');
     check(has(r.out.payload, /developers only/), `an article editor cannot use ${id}`);
   }
   r = await press(dev, panelScreen, 'dev:menu');
-  check(labelsOf(r.out.payload).includes('Settings') && buttonsOf(r.out.payload).some((c) => c.custom_id === 'dev:tools'), 'a developer sees the full developer menu');
+  check(labelsOf(r.out.payload).includes('Bot settings') && buttonsOf(r.out.payload).some((c) => c.custom_id === 'dev:tools'), 'a developer sees the full developer menu');
 }
 
 // ================================================================= 3. a player reports a problem (the whole path)
 console.log('3. reporting');
 let aliceIssueId; let aliceReportId;
 {
-  check(['Report a problem', 'Install help', 'Known issues', 'My issues', 'Quick fixes', 'Developer'].every((l) => labelsOf(panelScreen.payload).includes(l)), 'the panel has every button');
+  check(['Report a problem', 'Install help', 'Known issues', 'My issues', 'Quick fixes', 'Settings'].every((l) => labelsOf(panelScreen.payload).includes(l)), 'the panel has every button');
   const guides = await press(alice, panelScreen, 'install');
   const urls = buttonsOf(guides.out.payload).map((c) => c.url).filter(Boolean);
   check(urls.join() === ['standalone-quest', 'standalone-pcvr', 'pc-install'].map((p) => `https://echovrce.com/install/${p}`).join(), 'Install help links to the three install guides');
@@ -357,7 +363,7 @@ console.log('7. My issues');
 {
   let r = await press(alice, panelScreen, 'mine');
   check(buttonsOf(r.out.payload).some((c) => c.custom_id === 'mine_view'), 'My issues lists alice\'s report');
-  check(buttonsOf(r.out.payload).some((c) => c.custom_id === 'dm:toggle'), '…with the update-messages switch');
+  check(buttonsOf(r.out.payload).some((c) => c.custom_id === 'settings'), '…with a way to Settings');
   let s = await choose(alice, r.screen, 'mine_view', [String(aliceIssueId)]);
   const lab = labelsOf(s.out.payload);
   check(['Edit my report', 'Add screenshots / logs', 'Withdraw'].every((x) => lab.includes(x)) && !lab.includes('Recalculate match'), 'the personal card offers edit / add / withdraw (Recalculate match is offered after an edit instead)');
@@ -395,8 +401,8 @@ console.log('7. My issues');
   }
   f = await press(alice, panelScreen, `follow:${aliceIssueId}`);
   check(has(f.out.payload, /already get its updates/), 'a reporter is told they already get updates');
-  const dmOff = await press(alice, r.screen, 'dm:toggle');
-  check(has(dmOff.out.payload, /off/), 'turning updates off is reflected');
+  const dmOff = await press(alice, (await press(alice, r.screen, 'settings')).screen, 'dm:toggle');
+  check(has(dmOff.out.payload, /messages: off/) && labelsOf(dmOff.out.payload).includes('Turn update messages on'), 'turning updates off is reflected');
   await press(alice, dmOff.screen, 'dm:toggle');
 }
 
@@ -757,7 +763,7 @@ console.log('9a. attention');
   check(/developer/i.test(JSON.stringify(no.i.responses)), 'a player pressing that button is refused');
   const panel = ui.panelPayload('G');
   check(/only for bugs[^]*can't help with install issues/.test(textOf(plain(panel))) && embedChars(plain(panel).embeds) <= 4096, 'the panel says it is not for install issues');
-  check(buttonsOf(plain(panel)).some((c) => c.custom_id === 'dev:menu' && c.label === 'Developer' && c.style === 2), 'the public Developer button never shows how many need attention');
+  check(!/attention|Developer/.test(JSON.stringify(plain(panel))), 'the public panel says nothing about the developer tools');
   const waitingN = db.issues.list('G').filter((x) => x.status === 'new').length;
   const closedN = db.issues.list('G').filter((x) => ['fixed', 'cannot_reproduce', 'wont_fix'].includes(x.status)).length;
   const workingN = db.issues.list('G').filter((x) => x.status === 'in_progress').length;
@@ -877,10 +883,10 @@ console.log('11. withdraw and erase');
   check(labelsOf((await press(bob, panelScreen, 'legal:privacy')).out.payload).includes('Terms of use'), 'the terms are reached from the Data & privacy screen');
   { // the redesigned screens: few buttons, the rest behind one menu
     const panel = plain(ui.panelPayload('G'));
-    check(panel.components.length === 2 && panel.components[0].components.length === 5 && panel.components[1].components.length === 1, 'the public panel has five buttons for players and one for developers');
-    check(/PRIVACY\.md/.test(panel.embeds[0].description) && /TERMS\.md/.test(panel.embeds[0].description), 'the panel links to the privacy notice and the terms in its text');
+    check(panel.components.length === 2 && panel.components[0].components.length === 5 && panel.components[1].components.length === 1, 'the public panel has five buttons and Settings');
+    { const own = await press(alice, panelScreen, 'settings'); for (const [id, file] of [['legal:privacy', /PRIVACY\.md/], ['legal:terms', /TERMS\.md/]]) check(buttonsOf((await press(alice, own.screen, id)).out.payload).some((c) => file.test(c.url ?? '')), `Settings leads to the full text (${id})`); }
     const menu = await press(dev, panelScreen, 'dev:menu');
-    check(labelsOf(menu.out.payload).filter(Boolean).length === 4 && buttonsOf(menu.out.payload).some((c) => c.custom_id === 'dev:tools'), 'the developer menu is four buttons plus a More tools menu');
+    check(labelsOf(menu.out.payload).filter(Boolean).length === 5 && buttonsOf(menu.out.payload).some((c) => c.custom_id === 'dev:tools'), 'the developer menu is five buttons plus a More tools menu');
     const viaTools = await choose(dev, menu.screen, 'dev:tools', ['dev:threads']);
     check(has(viaTools.out.payload, /thread/i) && viaTools.out.type === 'update', 'a More tools choice opens that tool in place');
     check((await choose(alice, menu.screen, 'dev:tools', ['dev:threads'])).out.payload && has((await choose(alice, menu.screen, 'dev:tools', ['dev:threads'])).out.payload, /developers only/i), 'More tools is refused to players like the buttons were');
@@ -944,7 +950,7 @@ console.log('12b. security and unusual input');
 
   const listAdmin = person('listadmin', { roles: [ROLE.dev] }); listAdmin.rolesAsList = true;
   let r = await press(listAdmin, panelScreen, 'dev:menu');
-  check(labelsOf(r.out.payload).includes('Settings') && buttonsOf(r.out.payload).some((c) => c.custom_id === 'dev:tools'), 'roles supplied as a plain list of ids still make someone a developer');
+  check(labelsOf(r.out.payload).includes('Bot settings') && buttonsOf(r.out.payload).some((c) => c.custom_id === 'dev:tools'), 'roles supplied as a plain list of ids still make someone a developer');
 
   const dm = interaction({ kind: 'command', commandName: 'setup', who: admin, channel: panelCh, guildId: null });
   await handleInteraction(dm);
@@ -1054,6 +1060,25 @@ console.log('12c. fixed? / still broken');
     db.replies.add(own.id, 'carol', 'reply', 'carol words'); await eraseUser(client, 'G', 'carol');
     check(!db.db.prepare("SELECT 1 FROM replies WHERE user_id = 'carol'").get() && db.db.prepare("SELECT 1 FROM replies WHERE user_id = 'alice'").get(), 'erasing your data removes your answers only');
     db.issues.setStatus(own.id, 'wont_fix', 'dev');
+  }
+
+  { // withdrawing: a developer started on it after the question was asked
+    const it = fileReport({ guildId: 'G', userId: 'alice', threshold: 0.99, text: 'Confetti cannon never fires after the final goal' }).issue; const rep = db.reports.byUser('G', 'alice')[0];
+    const a = await press(alice, cardOf(it.id), `wd:${rep.id}`); db.issues.setOwner(it.id, 'dev');
+    const b = await press(alice, a.screen, `wdok:${rep.id}`);
+    check(db.issues.get(it.id) && has(b.out.payload, /already working/), 'an issue somebody works on is not deleted by an old button');
+    db.reports.delete(rep.id); db.issues.delete(it.id);
+  }
+  { // erasing also cleans the developer thread
+    const { eraseUser, postTalkHistory } = await import('./service.js'); const th = new S.FakeThread('scrub', 'New · #1 Zebra', issuesCh); sim.registry.set('scrub', th);
+    const it = fileReport({ guildId: 'G', userId: 'zed', threshold: 0.99, text: 'Zebra stripes cover the whole scoreboard' }).issue; db.reports.add(it.id, 'yan', 'Scoreboard is striped for me', null, null); db.issues.setTalkThread(it.id, 'scrub');
+    const { talkIntro, talkReport } = await import('./service.js'); await th.send(talkIntro(db.issues.get(it.id))); await postTalkHistory(client, it); await talkReport(client, it, { label: 'Edited', userId: 'zed', text: 'Zebra words' }); await th.send('a developer line');
+    const fakeDev = await th.send('Zebra, says a developer'); fakeDev.author = { id: 'dev' };
+    await eraseUser(client, 'G', 'zed');
+    const left = [...th.messages.map.values()]; const bots = left.filter((m) => m.author.id === 'bot').map((m) => textOf(plain(m.payload))).join('\n');
+    check(!/Zebra|<@zed>/.test(bots + th.name), `the bot leaves nothing of an erased player in the thread: ${bots}`);
+    check(/<@yan>/.test(bots) && /a developer line/.test(bots) && left.includes(fakeDev), 'the other player and the developers keep their messages');
+    db.issues.setStatus(it.id, 'wont_fix', 'dev');
   }
 
   console.log('12d. search, Trello handlers');

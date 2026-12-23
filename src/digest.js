@@ -36,7 +36,7 @@ export function buildDigest(guildId, staleDays = 7) {
   if (weak.length) {
     embed.addFields({
       name: '📉 Suggested answers that aren\'t helping',
-      value: trunc(`${weak.slice(0, 4).map((w) => `**${trunc(w.title, 50)}** – shown ${w.shown}×, only ${w.helped} said it fixed it`).join('\n')}${weak.length > 4 ? `\n…and ${weak.length - 4} more` : ''}\nRewrite or switch them off under Developer → Knowledge articles → Results.`, 700),
+      value: trunc(`${weak.slice(0, 4).map((w) => `**${trunc(w.title, 50)}** – shown ${w.shown}×, only ${w.helped} said it fixed it`).join('\n')}${weak.length > 4 ? `\n…and ${weak.length - 4} more` : ''}\nRewrite or switch them off under Settings → Developer tools → Knowledge articles → Results.`, 700),
     });
   }
   return embed;
@@ -61,7 +61,7 @@ export async function nudgeOwners(client, guildId) {
     const text = `⏳ **${list.length} issue${list.length === 1 ? '' : 's'} you're on ${list.length === 1 ? 'has' : 'have'} gone quiet** in **${server}** (nothing for ${cfg.stale_days}+ days):\n`
       + list.slice(0, 10).map((i) => `• **#${i.id}** ${trunc(i.title.replace(/\s+/g, ' '), 70)} – ${STATUSES[i.status]?.label ?? i.status}, quiet for ${Math.floor((Date.now() - i.updated_at) / DAY)} days`).join('\n')
       + (list.length > 10 ? `\n…and ${list.length - 10} more` : '')
-      + '\nOpen **Developer → Board** to move them along, or hand them to someone else. This reminder comes once a week.';
+      + '\nOpen **Settings → Developer tools → Board** to move them along, or hand them to someone else. This reminder comes once a week.';
     try { await (await client.users.fetch(owner)).send({ content: text, allowedMentions: { parse: [] } }); sent++; } catch { /* DMs closed */ }
   }
   return sent;

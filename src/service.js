@@ -1,7 +1,7 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, EmbedBuilder, PermissionFlagsBits } from 'discord.js';
-import { articles, db, decisions, events, evidence, issues, prefs, replies, reports, seen, settings, trelloCards, watchers } from './db.js';
+import { articles, db, decisions, events, evidence, issues, prefs, replies, reports, seen, settings, trelloCards, vectors, watchers } from './db.js';
 import { refreshBoard } from './board.js';
-import { kindOfFile, kindOfLink, linkName } from './evidence.js';
+import { kindOfFile, kindOfLink, linkName, ONLY_LINKS } from './evidence.js';
 import { readStored, removeReportFiles, saveFromUrl } from './evidenceStore.js';
 import { readImageText } from './ocr.js';
 import { rankSimilar, similarPairs } from './similarity.js';
@@ -46,9 +46,10 @@ const categoryFor = (text, kind) => (kind === 'install' ? INSTALL_CATEGORY : det
  * File a report. Attaches it to the most similar existing issue when similar enough,
  * otherwise opens a new issue. Returns { issue, reportId, created, reopened, fixedVersion, score }.
  */
+const closest = (text, docs) => (text.startsWith(ONLY_LINKS) ? undefined : rankSimilar(text, docs)[0]);
 export function fileReport({ guildId, userId, text, platform, version, area, kind = 'bug', threshold = MATCH_THRESHOLD }) {
   // Only compare with issues of the same type: an install problem is never merged into a game bug.
-  const best = rankSimilar(text, issues.forMatching(guildId, kind))[0];
+  const best = closest(text, issues.forMatching(guildId, kind));
 
   if (best && best.score >= threshold) {
     const issue = issues.get(best.id);
@@ -71,7 +72,7 @@ export function fileReport({ guildId, userId, text, platform, version, area, kin
 
 /** If this text would join an issue that is already marked fixed, return that issue (so the reporter can be told first). */
 export function findFixedMatch({ guildId, text, kind = 'bug', threshold = MATCH_THRESHOLD }) {
-  const best = rankSimilar(text, issues.forMatching(guildId, kind))[0];
+  const best = closest(text, issues.forMatching(guildId, kind));
   if (!best || best.score < threshold) return null;
   const issue = issues.get(best.id);
   return issue?.status === 'fixed' ? issue : null;
@@ -159,6 +160,7 @@ export function splitReport(reportId) {
   if (reports.stats(old.id).total <= 1) return { alone: true, old };
   const category = categoryFor(r.text, old.kind);
   const id = issues.create(old.guild_id, makeTitle(r.text), category, priorityFor(category), old.kind);
+  events.add(id, 'created', r.user_id, `${category} (separated from #${old.id})`);
   reports.move(r.id, id);
   evidence.moveReport(r.id, id);
   decisions.keepSeparate(old.guild_id, old.id, id); // the reporter said these are different problems: never suggest merging them back
@@ -185,7 +187,7 @@ export function rematchReport(reportId, actorId, threshold = MATCH_THRESHOLD) {
   const docs = issues.forMatching(cur.guild_id, cur.kind, r.id)
     .filter((d) => !(only && d.id === cur.id))
     .filter((d) => d.id === cur.id || !decisions.has(cur.guild_id, cur.id, d.id));
-  const best = rankSimilar(`${r.text} ${r.platform ?? ''}`, docs)[0];
+  const best = closest(`${r.text} ${r.platform ?? ''}`, docs);
   const score = best?.score ?? 0;
 
   let to;
@@ -768,6 +770,30 @@ export async function autoMergeDuplicates(client, guildId, channelId) {
   return merged;
 }
 
+const HISTORY = /^(📜 \*\*History|\*\*(First reporter|Report|Activity)\*\*|🙌 Owner:|💬 \*\*Developer note)/;
+/** Delete what the bot posted about one person (their words, their name) in an issue's developer thread. Never throws. */
+async function scrubThread(client, issue, userId, oldTitle) {
+  if (!issue.talk_thread_id) return;
+  try {
+    const t = await client.channels.fetch(issue.talk_thread_id);
+    if (t.archived) await t.setArchived(false).catch(() => {});
+    const mine = [];
+    for (let before, page = 0; page < 20; page++) {
+      const batch = [...(await t.messages.fetch({ limit: 100, ...(before ? { before } : {}) })).values()];
+      mine.push(...batch.filter((m) => m.author?.id === client.user?.id && !String(m.content ?? '').startsWith('🧵 ')));
+      if (batch.length < 100) break;
+      before = batch.at(-1).id;
+    }
+    const title = oldTitle !== issue.title && trunc(oldTitle.replace(/\s+/g, ' '), 80).replace(/…$/, '');
+    const about = (m) => { const s = String(m.content ?? ''); return s.includes(`<@${userId}>`) || (title && s.includes(title)); };
+    const history = mine.some((m) => HISTORY.test(m.content) && about(m)); // other players are in there too: post it again without this person
+    for (const m of mine) if (about(m) || (history && HISTORY.test(m.content))) await m.delete().catch(() => {});
+    if (history) { issues.setTalkHistory(issue.id, 0); await postTalkHistory(client, issue, t); }
+    await refreshIntro(client, t, issue);
+    await syncTalkThread(client, issue); // the thread is named after the title; and archived again if the issue is closed
+  } catch (e) { console.error(`Could not clean up the thread of issue #${issue.id}: ${e.message}`); }
+}
+
 /**
  * Erase everything the bot holds about one user in a server (their reports, evidence, follows, preferences).
  * If their report is the only one on an issue developers have already worked on, the report is anonymised instead
@@ -776,12 +802,14 @@ export async function autoMergeDuplicates(client, guildId, channelId) {
 export async function eraseUser(client, guildId, userId) {
   const touched = new Set();
   const affected = new Set(); // every issue the person's text was on
+  const oldTitles = new Map();
   let removed = 0;
   let anonymised = 0;
   for (const r of reports.byUser(guildId, userId)) {
     const issue = issues.get(r.issue_id);
     if (!issue) continue;
     affected.add(issue.id);
+    if (!oldTitles.has(issue.id)) oldTitles.set(issue.id, issue.title);
     await purgeEvidence(client, r.id);
     const total = reports.stats(issue.id).total;
     const devTouched = issue.status !== 'new' || !!issue.owner_id || !!issue.dev_note;
@@ -805,7 +833,7 @@ export async function eraseUser(client, guildId, userId) {
     }
   }
   // A proposed (unpublished) knowledge article copies text from the reports on its issue: drop those drafts too.
-  for (const id of affected) { const a = articles.forIssue(id); if (a?.draft) articles.delete(a.id); }
+  for (const id of affected) { const a = articles.forIssue(id); if (a?.draft) articles.delete(a.id); events.clearTitles(id); vectors.forget(`i:${id}`); }
   for (const id of trelloCards.withWordsOf(guildId, userId)) trelloCards.replace(id); // every card their words were ever on, also if the report has moved since
   replies.removeUser(guildId, userId);
   watchers.removeUser(guildId, userId);
@@ -814,7 +842,9 @@ export async function eraseUser(client, guildId, userId) {
   seen.removeUser(userId);
   for (const id of touched) {
     const issue = issues.get(id);
-    if (issue) await syncMessage(client, issue, issue.channel_id ?? undefined);
+    if (!issue) continue;
+    await syncMessage(client, issue, issue.channel_id ?? undefined);
+    await scrubThread(client, issue, userId, oldTitles.get(id));
   }
   return { removed, anonymised };
 }
@@ -834,9 +864,15 @@ export async function purgeExpired(client, guildId, days) {
 
 const DM_GAP_MS = Number(process.env.DM_GAP_MS ?? 150);
 
-/** DM everyone who reported or follows the issue and hasn't turned DMs off (best effort). */
 /** Message everyone who reported or follows an issue. Returns how many got it. */
-export async function notifyReporters(client, issue, text, only = null, components = []) {
+export async function notifyReporters(...args) {
+  sending++;
+  try { return await sendToReporters(...args); } finally { sending--; }
+}
+let sending = 0;
+/** Messages to players are still going out: not the moment to restart. */
+export const isSending = () => sending > 0;
+async function sendToReporters(client, issue, text, only = null, components = []) {
   const ids = [...new Set([...reports.forIssue(issue.id).map((r) => r.user_id), ...watchers.forIssue(issue.id)])]
     .filter((id) => (!only || only.includes(id)) && id !== '0' && !prefs.dmOff(id)).slice(0, 500);
   // Every DM says which server it is about and links back to the panel, so the reader can find My issues (and the off switch).
@@ -844,8 +880,8 @@ export async function notifyReporters(client, issue, text, only = null, componen
   const server = client.guilds?.cache?.get(issue.guild_id)?.name;
   const panel = cfg?.panel_channel_id && cfg.panel_message_id ? `<https://discord.com/channels/${issue.guild_id}/${cfg.panel_channel_id}/${cfg.panel_message_id}>` : null;
   const where = panel
-    ? `🔗 ${panel} – open **My issues** there for details, or to turn these messages off.`
-    : `_Open **My issues** on the tracker panel${server ? ` in ${server}` : ''} for details, or to turn these messages off._`;
+    ? `🔗 ${panel} – open **My issues** there for details, or **Settings** to turn these messages off.`
+    : `_Open **My issues** on the tracker panel${server ? ` in ${server}` : ''} for details, or **Settings** to turn these messages off._`;
   const body = `${server ? `**${server}** · ` : ''}${text}\n${where}`;
   let sent = 0;
   for (const id of ids) {

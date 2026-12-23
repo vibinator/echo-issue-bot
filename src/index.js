@@ -4,8 +4,8 @@ import {
   StringSelectMenuBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js';
 import { semanticScores, warmEmbeddings } from './embed.js';
-import { articles, restoreArticles, db, decisions, events, evidence, issues, kbStats, prefs, replies, reports, restoredFrom, seen, settings, summary, trelloCards, watchers, wasSeen } from './db.js';
-import { erasePayload, privacyPayload, termsPayload, PRIVACY_URL, TERMS_URL } from './legal.js';
+import { articles, restoreArticles, db, decisions, events, evidence, issues, kbStats, prefs, replies, reports, restoredFrom, seen, settings, summary, trelloCards, vectors, watchers, wasSeen } from './db.js';
+import { erasePayload, privacyPayload, termsPayload } from './legal.js';
 import { CATEGORIES, INSTALL_CATEGORY } from './categories.js';
 import { PRIORITIES, STATUSES, person, renderIssue } from './render.js';
 import { relatedIssues } from './related.js';
@@ -15,7 +15,7 @@ import { errorMessage, explainError, fileFailureReason } from './errors.js';
 import { pathToFileURL } from 'node:url';
 import { MAX_FILE_MB, readStored, storedSize } from './evidenceStore.js';
 import {
-  attachEvidence, readScreenshots, purgeEvidence, AREAS, duplicateReview, fileReport, findFixedMatch, joinIssue, similarIssues, warmIssues, mergeIssues, notifyReporters, removeMessage, retireMessage,
+  attachEvidence, readScreenshots, purgeEvidence, AREAS, duplicateReview, fileReport, findFixedMatch, joinIssue, similarIssues, warmIssues, mergeIssues, isSending, notifyReporters, removeMessage, retireMessage,
   eraseUser, purgeExpired, archiveFixedThreads, autoMergeDuplicates, rematchReport, splitReport, syncMessage, threadSay, openTalkThread, syncTalkThread, talkIntro, talkSay, talkReport, carryTalkOnMerge, processPrevious, catchUpThreads,
 } from './service.js';
 import { KB, suggest } from './kb.js';
@@ -177,7 +177,7 @@ function attention(guildId) {
   return { fresh, stale, urgent, followups, total: fresh + stale + followups, days: cfgOf(guildId).stale_days };
 }
 
-/** Redraw the public panel so its Developer button shows the current count. Debounced: a burst of reports edits it once. */
+/** Redraw the public panel so it shows the current numbers. Debounced: a burst of reports edits it once. */
 const panelTimers = new Map();
 const panelShown = new Map(); // what each panel last showed, so the live counts are only re-posted when they change
 function refreshPanel(guildId) {
@@ -190,7 +190,7 @@ function refreshPanel(guildId) {
       const payload = panelPayload(guildId);
       const key = JSON.stringify(payload.embeds[0].toJSON()) + JSON.stringify(payload.components.map((c) => c.toJSON()));
       if (panelShown.get(guildId) === key) return; // nothing changed: don't edit the message
-      await (await (await client.channels.fetch(cfg.panel_channel_id)).messages.fetch(cfg.panel_message_id)).edit(payload);
+      await (await client.channels.fetch(cfg.panel_channel_id)).messages.edit(cfg.panel_message_id, payload);
       panelShown.set(guildId, key);
     } catch (e) { console.error(`Could not refresh the panel in ${guildId}: ${e.message}`); }
   }, 5000);
@@ -242,20 +242,21 @@ function panelPayload(guildId) {
       `• **${working}** being fixed`,
       `• **${closed}** closed – fixed, can't reproduce or won't fix`,
       '',
-      '📌 **My issues** – follow your reports, see what the developers changed (🔴 = changed since you last looked), add details, and turn update messages on or off.',
+      '📌 **My issues** – follow your reports, see what the developers changed (🔴 = changed since you last looked), and add details.',
       '',
       '📚 **Quick fixes** – browse the answers to common problems (the ones that match are also shown when you report a problem).',
       `• **${KB.length}** built-in answers`,
       `• **${kbCount}** written by the team`,
       '',
-      '_Everything you open from these buttons is private – only you can see it._',
-      `[🔒 Data & privacy](${PRIVACY_URL}) · [📜 Terms of use](${TERMS_URL}) · your data, and how to erase it, are also under **My issues**.`,
+      '⚙️ **Settings** – turn update messages on or off, read the privacy notice and terms of use, or delete your data.',
+      '',
+      '🔒 _Only you can see what you open here._',
     ].join('\n'));
   return {
     embeds: [embed],
     components: [
       row(btn('report', 'Report a problem', '📝', ButtonStyle.Primary), btn('install', 'Install help', '🔧'), btn('browse', 'Known issues', '📋'), btn('mine', 'My issues', '📌'), btn('kb:browse', 'Quick fixes', '📚')),
-      row(btn('dev:menu', 'Developer', '🛠️')), // players see this panel too, so what needs attention is only shown inside the menu
+      row(btn('settings', 'Settings', '⚙️')), // developers find their tools in there; players see this panel too, so it says nothing about what needs attention
     ],
   };
 }
@@ -276,6 +277,19 @@ const moreMenu = (id, placeholder, list) => row(new StringSelectMenuBuilder().se
   .addOptions(list.map(([value, label, emoji, description]) => ({ value, label, emoji, description }))));
 
 /** Everything developers need, one hidden menu behind a single button on the panel. */
+/** Everyone's own settings. Developers and article editors also find their tools here. */
+function mySettingsPayload(i) {
+  const off = prefs.dmOff(i.user.id);
+  const tools = isDev(i) ? btn('dev:menu', 'Developer tools', '🛠️', ButtonStyle.Primary) : canManageArticles(i) ? btn('dev:articles', 'Knowledge articles', '📚', ButtonStyle.Primary) : null;
+  return {
+    content: `**⚙️ Settings**\n\n${off ? '🔕' : '🔔'} **Update messages: ${off ? 'off' : 'on'}**\n${off ? 'The bot doesn\'t message you.' : 'The bot messages you when something changes on an issue you reported or follow.'}\n\n🔒 **Your data**\nSee what is stored and who can see it, or delete everything you sent.`,
+    embeds: [],
+    components: [
+      row(btn('dm:toggle', off ? 'Turn update messages on' : 'Turn update messages off', off ? '🔔' : '🔕'), btn('legal:privacy', 'Data & privacy', '🔒'), btn('legal:terms', 'Terms of use', '📜'), btn('legal:erase', 'Delete my data', '🗑️', ButtonStyle.Danger)),
+      ...(tools ? [row(tools)] : []),
+    ],
+  };
+}
 function devMenuPayload(guildId) {
   const a = guildId ? attention(guildId) : null;
   const parts = a ? [a.fresh && `🆕 **${a.fresh}** new issue${a.fresh === 1 ? '' : 's'} not started yet`, a.stale && `⏳ **${a.stale}** quiet for ${a.days}+ days`, a.followups && `💬 **${a.followups}** where a player wrote again after your last reply`, a.urgent && `🔴 **${a.urgent}** open with high or critical priority`].filter(Boolean) : [];
@@ -284,13 +298,13 @@ function devMenuPayload(guildId) {
     content: `**🛠️ Developer menu** · bot ${versionLabel()} – only you can see this.\n${parts.length ? `⚠️ **Needs attention:** ${parts.join(' · ')}` : '✅ Nothing needs attention right now.'}${trello ? `\n🔌 **Trello has not been syncing** since <t:${Math.floor(trello.since / 1000)}:R>, and nothing is lost: it catches up once this is solved.\n> ${trunc(trello.error, 300)}` : ''}`,
     embeds: [],
     components: [
-      row(btn('dev:board', a?.fresh ? `Board (${a.fresh} new)` : 'Board', '📌', a?.total ? ButtonStyle.Danger : ButtonStyle.Secondary), btn('dev:dups', 'Review duplicates', '🔍'), btn('dev:articles', 'Knowledge articles', '📚'), btn('dev:settings', 'Settings', '⚙️')),
+      row(btn('dev:board', a?.fresh ? `Board (${a.fresh} new)` : 'Board', '📌', a?.total ? ButtonStyle.Danger : ButtonStyle.Secondary), btn('dev:dups', 'Review duplicates', '🔍'), btn('dev:articles', 'Knowledge articles', '📚'), btn('dev:settings', 'Bot settings', '⚙️'), btn('settings', 'Back', '⬅️')),
       moreMenu('dev:tools', 'More tools…', DEV_TOOLS),
     ],
   };
 }
 
-/** What an article editor (not a developer) sees behind the panel's Developer button: just the article tools. */
+/** What an article editor (not a developer) sees behind a Developer button from before it moved into Settings: just the article tools. */
 function articleMenuPayload() {
   return {
     content: '**📚 Knowledge article editor** – only you can see this. You can create, edit, disable and delete the answers players are shown, and see how well they work.',
@@ -624,7 +638,7 @@ function settingsPayload(guildId) {
   };
   return {
     content: [
-      '**⚙️ Settings** – pick a value from any menu below; it saves straight away.',
+      '**⚙️ Bot settings** – pick a value from any menu below; it saves straight away.',
       `• Grouping: reports are grouped when they're at least **${Math.round(c.threshold * 100)}% alike**`,
       `• Quiet issues: flagged after **${c.stale_days} days** without activity`,
       `• Pause between a player's reports: **${c.cooldown_sec ? `${c.cooldown_sec} seconds` : 'none'}**`,
@@ -794,7 +808,6 @@ async function answerNote(i, issue) {
   afterAnswer(i, issue.id, async () => {
     await talkReport(client, fresh, { label: close ? '✅ **Closed by the player, solved for them**:' : closing ? '👍 **Solved for this player**:' : '💬 **Reply from a player**:', userId: i.user.id, text });
     await syncTalkThread(client, fresh);
-    if (close) await proposeArticle(fresh, null);
   });
   refreshPanel(issue.guild_id);
   const quoted = text ? `\n> ${text.replace(/\n/g, '\n> ')}` : '';
@@ -1057,19 +1070,19 @@ function minePayload(i) {
     .sort((a, b) => (b.unread - a.unread) || (b.it.updated_at - a.it.updated_at)).slice(0, 25);
   const unread = list.filter((x) => x.unread).length;
   const dmOff = prefs.dmOff(i.user.id);
-  const dmRow = row(btn('dm:toggle', dmOff ? 'Turn update messages on' : 'Turn update messages off', dmOff ? '🔔' : '🔕'), btn('legal:privacy', 'Data & privacy', '🔒'));
+  const setRow = row(btn('settings', 'Settings', '⚙️'));
   if (!list.length) {
-    return { content: "You haven't sent or followed any reports yet. Press **Report a problem** on the panel, or 🔔 **Follow** on any issue to get updates.", embeds: [], components: [dmRow] };
+    return { content: "You haven't sent or followed any reports yet. Press **Report a problem** on the panel, or 🔔 **Follow** on any issue to get updates.", embeds: [], components: [setRow] };
   }
   return {
-    content: `**📌 My issues** (${list.length}) – pick one to see how it's going, add details or edit it.${unread ? `\n🔴 **${unread}** changed since you last looked (a new status or a note from the developers) – marked below.` : ''}\nUpdate messages: **${dmOff ? 'off 🔕' : 'on 🔔'}** – use the button below to change this.`,
+    content: `**📌 My issues** (${list.length}) – pick one to see how it's going, add details or edit it.${unread ? `\n🔴 **${unread}** changed since you last looked (a new status or a note from the developers) – marked below.` : ''}\nUpdate messages: **${dmOff ? 'off 🔕' : 'on 🔔'}** – change this in **Settings**.`,
     embeds: [],
     components: [row(new StringSelectMenuBuilder().setCustomId('mine_view').setPlaceholder('Open one…').addOptions(list.map(({ it, tag, unread: isNew }) => ({
       label: trunc(`${isNew ? '🔴 ' : ''}#${it.id} ${it.title}`, 100),
       description: trunc(`${isNew ? 'Changed since you looked · ' : ''}${tag} · ${STATUSES[it.status]?.label} · ${(PRIORITIES[it.priority] ?? PRIORITIES.normal).label}`, 100),
       emoji: STATUSES[it.status]?.emoji,
       value: String(it.id),
-    })))), dmRow],
+    })))), setRow],
   };
 }
 
@@ -1121,6 +1134,10 @@ const editModal = (report) => new ModalBuilder().setCustomId(`edit:${report.id}`
 const addEvidenceModal = (report) => new ModalBuilder().setCustomId(`addevr:${report.id}`).setTitle('Add screenshots, logs or video')
   .addLabelComponents(...evidenceFields());
 
+/** Withdrawing the only report deletes the issue, and with it what the developers did on it. */
+const beingWorkedOn = (issue) => reports.stats(issue.id).total === 1 && (issue.status !== 'new' || !!issue.owner_id || !!issue.dev_note);
+const cantWithdraw = (issue) => ({ content: `The developers are already working on **#${issue.id}** and yours is the only report, so it can't be withdrawn. If it no longer applies, ask a developer to close it.`, flags: EPH });
+
 /** Delete a report (spam clean-up by a developer, or a user withdrawing their own). Removes the issue if it was the last report. */
 async function dropReport(i, issue, report) {
   await purgeEvidence(client, report.id);
@@ -1132,6 +1149,7 @@ async function dropReport(i, issue, report) {
     return { issueDeleted: true };
   }
   trelloCards.replace(issue.id); // its card carried the text
+  vectors.forget(`i:${issue.id}`);
   await syncMessage(client, issues.get(issue.id), trackerChannel(i));
   return { issueDeleted: false };
 }
@@ -1335,19 +1353,20 @@ function watchForFreezes() {
   }, FREEZE_CHECK_MS).unref();
 }
 
-const knownNames = new Map(); // "server:user" -> the name last saved, so the database is only written when a name changes
 /** Remember the name this person uses in THIS server. Called only when they file a report or take an issue – not for people who just look around. */
 function rememberName(i) {
   const name = (i.member?.displayName ?? i.user?.globalName ?? i.user?.username ?? '').toString().trim().slice(0, 40);
-  const key = `${i.guildId}:${i.user?.id}`;
-  if (!name || !i.guildId || !i.user?.id || knownNames.get(key) === name) return;
-  knownNames.set(key, name);
-  try { prefs.setName(i.user.id, i.guildId, name); } catch (e) { console.error(`Could not save a display name: ${e.message}`); }
+  if (!name || !i.guildId || !i.user?.id) return;
+  try { if (prefs.name(i.user.id, i.guildId) !== name) prefs.setName(i.user.id, i.guildId, name); } catch (e) { console.error(`Could not save a display name: ${e.message}`); }
 }
 
+let answering = 0; let lastClick = 0;
 async function handleInteraction(i) {
-  try { return await answerInteraction(i); } finally { startThreadWork(i); }
+  answering++; lastClick = Date.now();
+  try { return await answerInteraction(i); } finally { answering--; startThreadWork(i); }
 }
+const busy = () => answering > 0 || threadWork.size > 0 || isSending();
+const until = async (done, ms) => { for (const end = Date.now() + ms; !done() && Date.now() < end;) await new Promise((r) => setTimeout(r, 250)); };
 
 async function answerInteraction(i) {
   try {
@@ -1427,7 +1446,7 @@ async function answerInteraction(i) {
           ...(kept ? [kept.trim()] : []),
           ...(permissionWarning ? [permissionWarning.trim()] : []),
           '',
-          'Next: press **🛠️ Developer → ⚙️ Settings** and pick a developers-only channel as the **developer hub** – the live board, new-issue alerts, the weekly digest and one thread per open issue go there.',
+          'Next: press **⚙️ Settings → 🛠️ Developer tools → Bot settings** and pick a developers-only channel as the **developer hub** – the live board, new-issue alerts, the weekly digest and one thread per open issue go there.',
         ].join('\n'),
         allowedMentions: { parse: [] },
       });
@@ -1537,7 +1556,13 @@ async function answerInteraction(i) {
       if (res.old) await syncMessage(client, res.old, trackerChannel(i));
       else await removeMessage(client, res.emptiedIssue);
       await syncMessage(client, res.fresh, trackerChannel(i));
-      await threadSay(client, res.fresh, `↩️ This report was separated from #${before.id} because it's a different problem.`);
+      afterAnswer(i, res.fresh.id, async () => {
+        if (res.old) await syncTalkThread(client, res.old);
+        await syncTalkThread(client, res.fresh); // a new issue: it gets its own developer thread
+        await threadSay(client, res.fresh, `↩️ This report was separated from #${before.id} because it's a different problem.`);
+        await alertDevs(res.fresh, 'new');
+      });
+      refreshPanel(i.guildId);
       return i.editReply({
         content: `✅ **Done – your report is now its own issue, #${res.fresh.id}.** It was taken out of #${before.id}, so the two are no longer linked. You'll get updates for #${res.fresh.id}.`,
         embeds: [], components: [row(btn(`trk:${res.fresh.id}`, 'See how it\'s going', '📌'))],
@@ -1763,7 +1788,7 @@ async function answerInteraction(i) {
       if (!isDev(i)) return devOnly(i, 'open the developer thread');
       const issue = await loadIssue(i, idOf(i));
       if (!issue) return;
-      if (!issue.talk_thread_id) return i.reply({ content: 'This issue has no developer thread (they are made for New / Being fixed issues once a **Developer hub** is set in ⚙️ Settings).', flags: EPH });
+      if (!issue.talk_thread_id) return i.reply({ content: 'This issue has no developer thread (they are made for New / Being fixed issues once a **Developer hub** is set in ⚙️ Bot settings).', flags: EPH });
       return i.reply({ content: `🧵 Developer thread for #${issue.id}: <#${issue.talk_thread_id}>\nPlayers are not in it. Notes you write on the issue, status changes and new player activity are posted there.`, flags: EPH });
     }
 
@@ -1922,8 +1947,9 @@ async function answerInteraction(i) {
     }
     if (i.isButton() && id === 'dm:toggle') {
       prefs.setDmOff(i.user.id, !prefs.dmOff(i.user.id));
-      return i.update(minePayload(i));
+      return i.update(mySettingsPayload(i));
     }
+    if (i.isButton() && id === 'settings') return show(i, mySettingsPayload(i));
 
     // ----- private attachments: only the person who sent them, and developers -----
     if (i.isButton() && id.startsWith('evview:')) {
@@ -2020,7 +2046,7 @@ async function answerInteraction(i) {
       const issue = issues.get(report.issue_id);
       const ev = await attachEvidence(client, issue, i.user.id, report.id, readEvidence(i));
       const saved = ev.saved;
-      if (saved) scanAfterReply(i, { reportId: report.id, text: report.text, kind: issue.kind });
+      if (saved) scanAfterReply(i, { reportId: report.id, text: reports.get(report.id).text, kind: issue.kind });
       issues.touch(issue.id);
       await syncMessage(client, issues.get(issue.id), trackerChannel(i));
       const added = saved ? ` and added ${saved} attachment${saved === 1 ? '' : 's'}/link${saved === 1 ? '' : 's'}` : '';
@@ -2044,9 +2070,14 @@ async function answerInteraction(i) {
       if (res.fromDeleted) { await carryTalkOnMerge(client, res.from, res.to); await retireMessage(client, res.from, res.to.id); }
       else await syncMessage(client, issues.get(res.from.id), trackerChannel(i));
       await syncMessage(client, res.to, trackerChannel(i));
-      await threadSay(client, res.to, res.action === 'moved'
-        ? `🔁 A report was re-matched here from #${res.from.id} after its details changed.`
-        : `✂️ A report was split out of #${res.from.id} after its details changed.`);
+      afterAnswer(i, res.to.id, async () => {
+        await syncTalkThread(client, res.to);
+        await threadSay(client, res.to, res.action === 'moved'
+          ? `🔁 A report was re-matched here from #${res.from.id} after its details changed.`
+          : `✂️ A report was split out of #${res.from.id} after its details changed.`);
+        if (res.action === 'split' || res.reopened) await alertDevs(res.to, res.reopened ? 'reopened' : 'new');
+      });
+      refreshPanel(i.guildId);
       return i.editReply({
         content: (res.action === 'moved'
           ? `🔁 With your new details, your report fits **#${res.to.id} – ${trunc(res.to.title, 80)}** better, so I moved it there.`
@@ -2060,9 +2091,7 @@ async function answerInteraction(i) {
       if (!report || report.user_id !== i.user.id) return i.reply({ content: 'You can only change your own reports.', flags: EPH });
       const issue = issues.get(report.issue_id);
       const last = reports.stats(issue.id).total === 1;
-      if (last && (issue.status !== 'new' || issue.owner_id || issue.dev_note)) {
-        return i.reply({ content: `The developers are already working on **#${issue.id}** and yours is the only report, so it can't be withdrawn. If it no longer applies, ask a developer to close it.`, flags: EPH });
-      }
+      if (beingWorkedOn(issue)) return i.reply(cantWithdraw(issue));
       return i.update({
         content: `Take back your report from **#${issue.id} – ${trunc(issue.title, 80)}**?${last ? ' Yours is the only report, so the issue will be removed.' : ' The issue stays open for the other players who reported it.'}`,
         embeds: [],
@@ -2072,8 +2101,10 @@ async function answerInteraction(i) {
     if (i.isButton() && id.startsWith('wdok:')) {
       const report = reports.get(idOf(i));
       if (!report || report.user_id !== i.user.id) return i.reply({ content: 'You can only change your own reports.', flags: EPH });
+      const issue = issues.get(report.issue_id);
+      if (beingWorkedOn(issue)) return i.reply(cantWithdraw(issue)); // started on since the question was asked
       await i.deferUpdate();
-      const { issueDeleted } = await dropReport(i, issues.get(report.issue_id), report);
+      const { issueDeleted } = await dropReport(i, issue, report);
       return i.editReply({ content: issueDeleted ? '🗑️ Your report was withdrawn. Because it was the only one, the issue was removed too.' : '🗑️ Your report was withdrawn.', embeds: [], components: [] });
     }
 
@@ -2217,7 +2248,7 @@ async function answerInteraction(i) {
       return show(i, id === 'dev:menu' ? articleMenuPayload() : articlesPayload(i.guildId));
     }
 
-    // ----- developer menu (one button on the panel; everything below is hidden) -----
+    // ----- developer tools (opened from Settings; everything below is hidden) -----
     if (i.isButton() && id.startsWith('dev:')) {
       if (!isDev(i)) return devOnly(i, 'use these tools');
       switch (id) {
@@ -2227,7 +2258,7 @@ async function answerInteraction(i) {
         case 'dev:articles': return show(i, articlesPayload(i.guildId));
         case 'dev:board': return show(i, boardPayload(i.guildId));
         case 'dev:threads': { // step 1: say what will happen
-          if (!cfgOf(i.guildId).board_channel_id) return show(i, { content: 'Pick a **Developer hub** channel first: ⚙️ Settings.', embeds: [], components: [row(btn('dev:menu', 'Developer menu', '⬅️'))] });
+          if (!cfgOf(i.guildId).board_channel_id) return show(i, { content: 'Pick a **Developer hub** channel first: ⚙️ Bot settings.', embeds: [], components: [row(btn('dev:menu', 'Developer menu', '⬅️'))] });
           const todo = pendingThreads(i.guildId);
           const noThread = todo.filter((x) => !x.talk_thread_id).length;
           return show(i, {
@@ -2261,7 +2292,7 @@ async function answerInteraction(i) {
             await postDigest(client, i.guildId);
             return i.editReply({ content: `📊 The digest was posted in <#${cfgOf(i.guildId).dev_channel_id}>.` });
           }
-          return i.editReply({ content: 'Here\'s the digest. 💡 Pick a **developer hub** in ⚙️ Settings and it will be posted there every week.', embeds: [buildDigest(i.guildId, cfgOf(i.guildId).stale_days)] });
+          return i.editReply({ content: 'Here\'s the digest. 💡 Pick a **developer hub** in ⚙️ Bot settings and it will be posted there every week.', embeds: [buildDigest(i.guildId, cfgOf(i.guildId).stale_days)] });
         }
       }
       return;
@@ -2420,7 +2451,7 @@ client.once('clientReady', async () => {
   // Redraw each server's control panel so new buttons appear after an update without running /setup again.
   for (const cfg of settings.all()) {
     if (!cfg.panel_channel_id || !cfg.panel_message_id) continue;
-    try { await (await (await client.channels.fetch(cfg.panel_channel_id)).messages.fetch(cfg.panel_message_id)).edit(panelPayload(cfg.guild_id)); }
+    try { await (await client.channels.fetch(cfg.panel_channel_id)).messages.edit(cfg.panel_message_id, panelPayload(cfg.guild_id)); }
     catch (e) { console.error(`Could not refresh the panel in ${cfg.guild_id}: ${e.message}`); }
   }
 
@@ -2433,7 +2464,14 @@ client.once('clientReady', async () => {
   // Self-update (AUTO_UPDATE=on): look for a newer version every 10 minutes; install it and restart.
   if (process.env.AUTO_UPDATE === 'on') {
     const { checkForUpdate } = await import('./updater.js');
-    const look = async () => { if (await checkForUpdate()) process.kill(process.pid, 'SIGTERM'); };
+    let restarting = false;
+    const look = async () => {
+      if (restarting || !await checkForUpdate()) return;
+      restarting = true;
+      // Anyone pressing a button while the bot restarts gets "didn't respond": wait until nobody has for a minute (at most half an hour).
+      await until(() => !busy() && Date.now() - lastClick > 60_000, 1_800_000);
+      process.kill(process.pid, 'SIGTERM');
+    };
     setTimeout(look, 60_000);
     setInterval(look, 600_000);
   }
@@ -2441,7 +2479,7 @@ client.once('clientReady', async () => {
 
 // The screens are exported so the tests can build every one of them (and catch Discord limit mistakes before a release).
 export {
-  panelPayload, devMenuPayload, reportModal, meTooModal, editModal, addEvidenceModal, noteModal, fixedModal,
+  panelPayload, mySettingsPayload, devMenuPayload, reportModal, meTooModal, editModal, addEvidenceModal, noteModal, fixedModal,
   browsePayload, settingsPayload, dupPayload, minePayload, trackPayload, articlesPayload, articleView,
   articleStats, articleModal, commands, timeline, failNote, canManageArticles, isDev, articleMenuPayload, client, failInteraction,
   handleInteraction, threadWorkDone, applyTrelloStatus, applyTrelloTitle, applyTrelloReply, quickFixPayload, installPayload, searchModal, stillBrokenModal, replyModal, solvedModal,
@@ -2458,8 +2496,9 @@ async function start() {
   process.on('unhandledRejection', (e) => console.error('Unhandled error:', e?.message ?? e));
   // `docker stop` sends SIGTERM: leave Discord and close the database cleanly (finishes writing its journal) instead of being cut off.
   for (const signal of ['SIGTERM', 'SIGINT']) {
-    process.once(signal, () => {
+    process.once(signal, async () => {
       console.log(`Received ${signal}, shutting down…`);
+      await until(() => !busy(), 7000); // finish what is under way; Docker waits 10 seconds
       try { client.destroy(); } catch { /* already closed */ }
       try { db.close(); } catch { /* already closed */ }
       process.exit(0);

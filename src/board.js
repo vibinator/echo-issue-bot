@@ -148,7 +148,7 @@ export function refreshBoard(client, guildId) {
     if (!cfg?.board_message_id) return;
     try {
       const ch = await client.channels.fetch(cfg.board_channel_id);
-      await (await ch.messages.fetch(cfg.board_message_id)).edit(boardPayload(guildId));
+      await ch.messages.edit(cfg.board_message_id, boardPayload(guildId));
     } catch (e) {
       if (e.code === 10003) settings.update(guildId, { board_channel_id: null, board_message_id: null }); // channel deleted
       else if (e.code === 10008) { // only the board message was deleted: keep the hub (threads depend on it) and post the board again

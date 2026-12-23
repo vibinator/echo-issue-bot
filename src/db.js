@@ -135,6 +135,10 @@ addColumn('user_prefs', 'display_name', 'TEXT'); // no longer used (it was one n
 db.exec('UPDATE user_prefs SET display_name = NULL WHERE display_name IS NOT NULL');
 // A name is remembered per server (the nickname they use THERE) and only for people who report or take issues.
 db.exec('CREATE TABLE IF NOT EXISTS user_names (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (guild_id, user_id))');
+// In a file of its own: it can always be worked out again, so it doesn't belong in 168 backups.
+const VECTORS = DB_PATH === ':memory:' ? DB_PATH : path.join(path.dirname(DB_PATH), 'vectors.db');
+try { db.exec(`ATTACH DATABASE '${VECTORS.replace(/'/g, "''")}' AS vec`); } catch (e) { console.error(`Could not open ${VECTORS} (${e.message}); starting without it.`); db.exec("ATTACH DATABASE ':memory:' AS vec"); }
+db.exec('CREATE TABLE IF NOT EXISTS vec.vectors (key TEXT PRIMARY KEY, sig TEXT NOT NULL, vecs BLOB NOT NULL)');
 // what players answer to a developers' message. kind: reply | closed (they closed the bug) | solved (only for them, others still have it)
 db.exec(`CREATE TABLE IF NOT EXISTS replies (id INTEGER PRIMARY KEY AUTOINCREMENT, issue_id INTEGER NOT NULL, user_id TEXT NOT NULL, kind TEXT NOT NULL,
   text TEXT NOT NULL, created_at INTEGER NOT NULL, on_trello INTEGER NOT NULL DEFAULT 0)`);
@@ -285,8 +289,16 @@ export const issues = {
     stmt('DELETE FROM events WHERE issue_id = ?').run(id);
     stmt('DELETE FROM issue_seen WHERE issue_id = ?').run(id);
     stmt('DELETE FROM replies WHERE issue_id = ?').run(id);
+    vectors.forget(`i:${id}`);
     stmt('DELETE FROM issues WHERE id = ?').run(id);
   },
+};
+
+/** What the language model made of each text, so it is worked out once and not again after every start. */
+export const vectors = {
+  get: (key) => stmt('SELECT sig, vecs FROM vec.vectors WHERE key = ?').get(key),
+  set: (key, sig, vecs) => stmt('INSERT OR REPLACE INTO vec.vectors (key, sig, vecs) VALUES (?, ?, ?)').run(key, sig, vecs),
+  forget: (key) => stmt('DELETE FROM vec.vectors WHERE key = ?').run(key),
 };
 
 export const replies = {
@@ -295,7 +307,9 @@ export const replies = {
   /** Not yet put on their Trello card, oldest first. */
   forTrello: (guild) => stmt("SELECT r.*, c.card_id FROM replies r JOIN trello_cards c ON c.issue_id = r.issue_id WHERE c.guild_id = ? AND c.card_id != '' AND r.on_trello = 0 ORDER BY r.id").all(guild),
   onTrello: (id) => stmt('UPDATE replies SET on_trello = 1 WHERE id = ?').run(id),
-  moveAll: (from, to) => stmt('UPDATE replies SET issue_id = ? WHERE issue_id = ?').run(to, from),
+  /** They go on the other issue's card as well: the card they were on is deleted. */
+  moveAll: (from, to) => stmt('UPDATE replies SET issue_id = ?, on_trello = 0 WHERE issue_id = ?').run(to, from),
+  again: (issueId) => stmt('UPDATE replies SET on_trello = 0 WHERE issue_id = ?').run(issueId),
   removeFrom: (issueId, userId) => stmt('DELETE FROM replies WHERE issue_id = ? AND user_id = ?').run(issueId, userId),
   removeUser: (guild, userId) => stmt('DELETE FROM replies WHERE user_id = ? AND issue_id IN (SELECT id FROM issues WHERE guild_id = ?)').run(userId, guild),
 };
@@ -407,6 +421,8 @@ export const events = {
   /** How many players confirmed the current fix (counted since the last status change). */
   confirmed: (issueId) => stmt(`SELECT COUNT(DISTINCT COALESCE(actor_id, id)) AS n FROM events WHERE issue_id = ? AND kind = 'confirmed'
     AND id > COALESCE((SELECT MAX(id) FROM events WHERE issue_id = ? AND kind = 'status'), 0)`).get(issueId, issueId).n,
+  /** Forget old titles of an issue: they can be the words of someone who erased their data. */
+  clearTitles: (issueId) => stmt("UPDATE events SET detail = 'title or category' WHERE issue_id = ? AND kind = 'edited'").run(issueId),
   clearActor: (userId) => stmt('UPDATE events SET actor_id = NULL WHERE actor_id = ?').run(userId),
   moveAll: (from, to) => stmt('UPDATE events SET issue_id = ? WHERE issue_id = ?').run(to, from),
 };
@@ -502,7 +518,7 @@ export const articles = {
   drafts: (guild) => stmt('SELECT * FROM articles WHERE guild_id = ? AND draft = 1 ORDER BY id DESC').all(guild),
   /** The article (draft or not) that was proposed from this issue, if any, so an issue only ever gets one. */
   forIssue: (issueId) => stmt('SELECT * FROM articles WHERE source_issue_id = ?').get(issueId),
-  delete: (id) => { stmt('UPDATE issues SET article_id = NULL WHERE article_id = ?').run(id); stmt('DELETE FROM articles WHERE id = ?').run(id); writeJournal(); },
+  delete: (id) => { stmt('UPDATE issues SET article_id = NULL WHERE article_id = ?').run(id); stmt('DELETE FROM articles WHERE id = ?').run(id); vectors.forget(`a:${id}`); writeJournal(); },
 };
 restoreArticles(); // on every start: bring back anything the database lost, then begin keeping the file up to date
 

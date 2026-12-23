@@ -19,7 +19,7 @@ export class FakeMessage {
     this.id = newId(); this.channel = channel; this.payload = payload; this.author = typeof author === 'string' ? { id: author } : author; this.deleted = false;
     this.url = `https://discord.com/channels/G/${channel.id}/${this.id}`;
   }
-  get content() { return plain(this.payload)?.content; }
+  get content() { return typeof this.payload === 'string' ? this.payload : plain(this.payload)?.content; }
   get components() { return plain(this.payload)?.components ?? []; }
   async edit(payload) { tick(); if (this.channel.archived) throw unknown(50083, 'Thread is archived'); this.payload = payload; return this; }
   async delete() { tick(); this.deleted = true; this.channel.messages.map.delete(this.id); }

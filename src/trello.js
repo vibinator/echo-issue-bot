@@ -4,7 +4,6 @@
 // Once a minute the bugs in the database are compared with the cards made for them and only the differences are sent, so
 // merges, splits, withdrawals and erased data are all covered without a hook in every button. Install issues are never sent.
 import { events, evidence, issues, prefs, replies, reports, settings, trelloCards } from './db.js';
-import { PRIORITIES, STATUSES } from './render.js';
 
 const API = 'https://api.trello.com/1';
 const env = (k, fallback = '') => process.env[k]?.trim() || fallback;
@@ -35,13 +34,14 @@ function loggedBy(it) {
 }
 let lookUpUsername = async () => null; // set by startTrello
 export const setTrelloLookup = (fn) => { lookUpUsername = fn; };
-const nextLook = new Map(); // user id -> when to ask Discord again: daily, in case they changed it, or after 5 minutes if it failed (the card shows the ID until then)
+const nextLook = new Map(); // user id -> { at, failed }: when to ask Discord again. Daily, in case they changed it, or after 5 minutes if it failed (the card shows the ID until then)
 async function learnUsernames(list) {
   for (const it of list) {
     const id = loggerOf(it);
-    if (!id || Date.now() < (nextLook.get(id) ?? 0)) continue;
+    const next = id && nextLook.get(id);
+    if (!id || (next && Date.now() < next.at && (next.failed || prefs.username(id)))) continue; // no name although it was found: they erased their data and came back
     const name = await lookUpUsername(id).catch(() => null);
-    nextLook.set(id, Date.now() + (name ? 864e5 : 300_000));
+    nextLook.set(id, { at: Date.now() + (name ? 864e5 : 300_000), failed: !name });
     if (name && name !== prefs.username(id) && loggerOf(it) === id) prefs.setUsername(id, name); // checked again: they may have erased their data meanwhile
   }
 }
@@ -65,7 +65,6 @@ function whatPlayersWrote(it, max) {
   }).concat(shown.length && more > 0 ? ['', `_…and ${more} more in Discord_`] : []);
 }
 const HOW_TO_REPLY = '💬 **Message the players:** start a comment with `!reply`, for example `!reply This is fixed in the next update`. Other comments stay private to the team.';
-const withEmoji = (x, fallback) => (x ? `${x.emoji ? `${x.emoji} ` : ''}${x.label}` : fallback);
 const cardInfo = (it, max) => {
   const written = whatPlayersWrote(it, max);
   return [
@@ -73,8 +72,6 @@ const cardInfo = (it, max) => {
     ...(twoWay() ? [HOW_TO_REPLY] : []), // replying only works while the bot reads the board
     '',
     '### 📋 Details',
-    `- **Status:** ${withEmoji(STATUSES[it.status], it.status)}`,
-    `- **Priority:** ${withEmoji(PRIORITIES[it.priority], it.priority)}`,
     `- **Category:** ${it.category}`,
     `- **Players affected:** ${it.reporters}`,
     ...(it.status === 'fixed' && it.fixed_version ? [`- **Fixed in:** ${it.fixed_version}`] : []),
@@ -123,11 +120,13 @@ async function call(method, path, body) {
 }
 
 const CARD_FIELDS = 'name,desc,idList,idLabels,pos,closed,dueComplete';
-async function loadBoard() {
-  const { id } = await call('GET', `/boards/${encodeURIComponent(env('TRELLO_BOARD_ID'))}?fields=id`);
+const boardState = () => call('GET', `/boards/${encodeURIComponent(env('TRELLO_BOARD_ID'))}?fields=id,dateLastActivity`);
+/** `full`: with the descriptions, which are most of the data and only needed to look for a card the bot lost track of. */
+async function loadBoard(full, state) {
+  const { id } = state ?? await boardState();
   const lists = await call('GET', `/boards/${id}/lists?filter=open&fields=name`);
   const labels = await call('GET', `/boards/${id}/labels?limit=1000&fields=name`);
-  const cards = await call('GET', `/boards/${id}/cards/all?fields=${CARD_FIELDS}`);
+  const cards = await call('GET', `/boards/${id}/cards/all?fields=${full ? CARD_FIELDS : CARD_FIELDS.replace('desc,', '')}`);
   const listId = (name) => {
     const l = lists.find((x) => same(x.name, name));
     if (!l) throw new Error(`the Trello board has no list called "${name}" (rename it back, or set TRELLO_LIST_BUGS / _DOING / _DONE)`);
@@ -172,7 +171,8 @@ async function createCard(board, it) {
 /** Send only what the bot itself changed since last time, so moves, titles and labels edited on Trello are not undone. */
 async function updateCard(board, it, row) {
   const sent = { name: cardName(it), info: cardInfo(it), status: it.status };
-  const card = board.cards.find((c) => c.id === row.card_id) ?? await call('GET', `/cards/${row.card_id}?fields=${CARD_FIELDS}`);
+  const known = board.cards.find((c) => c.id === row.card_id);
+  const card = known && (known.desc !== undefined || row.info === sent.info) ? known : await call('GET', `/cards/${row.card_id}?fields=${CARD_FIELDS}`);
   const patch = {};
   if (row.name !== sent.name) patch.name = sent.name;
   if (row.info !== sent.info) { const desc = describe(it, (info) => mergeInfo(card.desc ?? '', info)); if (desc !== null) patch.desc = desc; }
@@ -241,7 +241,7 @@ async function readMoves(board, guild, onMove) {
     if (waiting.get(it.id)?.key !== key) waiting.set(it.id, { key, since: Date.now() });
     if (Date.now() - waiting.get(it.id).since < waitMs) continue;
     waiting.delete(it.id);
-    try { await onMove(it, status); changed++; } catch (e) { console.error(`Trello: could not change the status of issue #${it.id}: ${e.message}`); continue; }
+    try { await onMove(it, status); changed++; } catch (e) { problems++; console.error(`Trello: could not change the status of issue #${it.id}: ${e.message}`); continue; }
     trelloCards.saw(it.id, card.idList, card.dueComplete);
   }
   return changed;
@@ -256,7 +256,7 @@ async function readNames(board, guild, onRename) {
     if (!it || !card || row.name !== cardName(it) || card.name === row.name) continue;
     const title = card.name.replace(/^\s*#\d+/, '').replace(/\s+/g, ' ').trim();
     if (!title || title === cardName(it).replace(/^#\d+ /, '')) continue; // only the number was changed
-    try { await onRename(it, title.length > 150 ? `${title.slice(0, 149)}…` : title); changed++; } catch (e) { console.error(`Trello: could not rename issue #${it.id}: ${e.message}`); }
+    try { await onRename(it, title.length > 150 ? `${title.slice(0, 149)}…` : title); changed++; } catch (e) { problems++; console.error(`Trello: could not rename issue #${it.id}: ${e.message}`); }
   }
   return changed;
 }
@@ -333,6 +333,9 @@ function trelloGuild() {
 }
 
 let running = false;
+let lastRead = { activity: null, at: 0 }; // the board's last activity when everything on it was read
+let problems = 0;
+const refused = new Map(); // issue id -> what Trello refused to accept, so it isn't sent again until it changes
 /**
  * Bring both sides up to date. What people did on the board is passed on to `onMove(issue, status)`, `onRename(issue, title)` and
  * `onReply(issue, text)` (returns the comment to answer with); without them only the board is updated.
@@ -350,17 +353,27 @@ export async function syncTrello({ onMove, onRename, onReply } = {}) {
     // Removed issues first (merged, withdrawn, erased, expired), and cards whose text must not survive in Trello's history.
     for (const row of trelloCards.forGuild(guild)) {
       if (bugs.has(row.issue_id) && !row.replace_card) continue;
-      if (bugs.has(row.issue_id)) await carryOver(row);
+      const stays = bugs.has(row.issue_id);
+      if (stays) await carryOver(row);
       await deleteCard(row);
+      if (stays) replies.again(row.issue_id); // its comments went with it: put the players' answers on the new card
       done.deleted++;
     }
     let board = null; let replyError = null;
     if (onMove && twoWay() && trelloCards.forGuild(guild).some((r) => r.card_id)) {
-      board = await loadBoard();
-      done.moved = await readMoves(board, guild, onMove);
-      if (onRename) done.renamed = await readNames(board, guild, onRename);
-      if (onReply) try { done.replied = await readReplies(board, guild, onReply); } catch (e) { replyError = e; } // the cards are still brought up to date first
-      bugs = readBugs();
+      // One small question a minute: has anything happened on the board? Only then is it read. (And every 10 minutes, to be sure.)
+      const state = await boardState();
+      const same = state.dateLastActivity && state.dateLastActivity === lastRead.activity && Date.now() - lastRead.at < 600_000;
+      if (!same || waiting.size) {
+        lastRead = { activity: null, at: 0 }; // until all of it has been dealt with
+        problems = 0;
+        board = await loadBoard(false, state);
+        done.moved = await readMoves(board, guild, onMove);
+        if (onRename) done.renamed = await readNames(board, guild, onRename);
+        if (onReply) try { done.replied = await readReplies(board, guild, onReply); } catch (e) { replyError = e; } // the cards are still brought up to date first
+        if (!replyError && !problems) lastRead = { activity: state.dateLastActivity, at: Date.now() };
+        bugs = readBugs();
+      }
     }
     const rows = new Map(trelloCards.forGuild(guild).map((r) => [r.issue_id, r]));
     await learnUsernames([...bugs.values()].filter((it) => (rows.has(it.id) ? rows.get(it.id).card_id : OPEN.includes(it.status))));
@@ -370,12 +383,15 @@ export async function syncTrello({ onMove, onRename, onReply } = {}) {
       if (!row) return OPEN.includes(it.status) || (carried.has(it.id) && listFor(it.status));
       return row.card_id && (row.name !== cardName(it) || row.info !== cardInfo(it) || row.status !== it.status);
     });
-    if (todo.length) board ??= await loadBoard();
+    if (todo.some((it) => !rows.has(it.id))) board = await loadBoard(true); else if (todo.length) board ??= await loadBoard(false);
     for (const it of todo) {
       const row = rows.get(it.id);
+      const what = `${cardName(it)}\n${it.status}\n${cardInfo(it)}`;
+      if (refused.get(it.id) === what) continue;
       try {
         if (row) { await updateCard(board, it, row); done.updated++; } else { await createCard(board, it); done.created++; }
       } catch (e) {
+        if (e.status === 400) { refused.set(it.id, what); console.error(`Trello: the card of issue #${it.id} was refused: ${e.message}`); continue; } // one bad card must not hold up all the others
         if (!row || e.status !== 404) throw e;
         trelloCards.save(it, '', {}); // someone deleted this card on Trello: respect that, don't bring it back
       }
