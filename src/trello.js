@@ -31,7 +31,7 @@ const loggerOf = (it) => { const id = reports.earliest(it.id)?.user_id; return i
 function loggedBy(it) {
   const id = loggerOf(it);
   const name = id && prefs.username(id)?.replaceAll('`', '');
-  return id ? [`Logged by: ${name ? `\`${name}\` (Discord ID ${id})` : `Discord ID ${id}`}`] : [];
+  return id ? [`- **Logged by:** ${name ? `\`${name}\` (Discord ID ${id})` : `Discord ID ${id}`}`] : [];
 }
 let lookUpUsername = async () => null; // set by startTrello
 export const setTrelloLookup = (fn) => { lookUpUsername = fn; };
@@ -60,24 +60,31 @@ function whatPlayersWrote(it, max) {
   const more = reports.forIssue(it.id).length - shown.length;
   return shown.flatMap((r, n) => {
     const files = evidence.forReport(r.id).length;
-    const about = [r.platform, r.version && `version: ${r.version}`, files && `${files} attachment${files === 1 ? '' : 's'} (open it in Discord)`].filter(Boolean).join(' · ').replace(/\s+/g, ' ');
-    return ['', `**${n ? `Report ${n + 1}` : 'First report'}${about ? ':' : ''}**${about ? ` ${about}` : ''}`, ...r.text.split(/\r?\n/).map((l) => `> ${l}`)];
-  }).concat(shown.length && more > 0 ? ['', `…and ${more} more in Discord`] : [], shown.length ? [''] : []);
+    const about = [r.platform, r.version && `version / last update: ${r.version}`, files && `${files} attachment${files === 1 ? '' : 's'} (open it in Discord)`].filter(Boolean).join(' · ').replace(/\s+/g, ' ');
+    return ['', `**${n ? `Report ${n + 1}` : 'First report'}**${about ? ` · ${about}` : ''}`, ...r.text.split(/\r?\n/).map((l) => `> ${l}`)];
+  }).concat(shown.length && more > 0 ? ['', `_…and ${more} more in Discord_`] : []);
 }
-const HOW_TO_REPLY = '💬 **Message the players:** write a comment below that starts with `!reply`, for example `!reply This is fixed in the next update`. Other comments stay private to the team.';
-const cardInfo = (it, max) => [
-  HEAD,
-  ...(twoWay() ? [HOW_TO_REPLY, ''] : []), // replying only works while the bot reads the board
-  ...loggedBy(it),
-  `Status: ${STATUSES[it.status]?.label ?? it.status}`,
-  `Priority: ${PRIORITIES[it.priority]?.label ?? it.priority}`,
-  `Category: ${it.category}`,
-  `Players affected: ${it.reporters}`,
-  ...(it.status === 'fixed' && it.fixed_version ? [`Fixed in: ${it.fixed_version}`] : []),
-  ...(it.status === 'fixed' && events.confirmed(it.id) ? [`Players who confirmed the fix: ${events.confirmed(it.id)}`] : []),
-  ...whatPlayersWrote(it, max),
-  refOf(it),
-].join('\n');
+const HOW_TO_REPLY = '💬 **Message the players:** start a comment with `!reply`, for example `!reply This is fixed in the next update`. Other comments stay private to the team.';
+const withEmoji = (x, fallback) => (x ? `${x.emoji ? `${x.emoji} ` : ''}${x.label}` : fallback);
+const cardInfo = (it, max) => {
+  const written = whatPlayersWrote(it, max);
+  return [
+    HEAD, // mergeInfo looks for this line and the "ref" line, so they stay as they are
+    ...(twoWay() ? [HOW_TO_REPLY] : []), // replying only works while the bot reads the board
+    '',
+    '### 📋 Details',
+    `- **Status:** ${withEmoji(STATUSES[it.status], it.status)}`,
+    `- **Priority:** ${withEmoji(PRIORITIES[it.priority], it.priority)}`,
+    `- **Category:** ${it.category}`,
+    `- **Players affected:** ${it.reporters}`,
+    ...(it.status === 'fixed' && it.fixed_version ? [`- **Fixed in:** ${it.fixed_version}`] : []),
+    ...(it.status === 'fixed' && events.confirmed(it.id) ? [`- **Players who confirmed the fix:** ${events.confirmed(it.id)}`] : []),
+    ...loggedBy(it),
+    ...(written.length ? ['', '### 📝 What players wrote', ...written.slice(1)] : []), // slice: no empty line right under the heading
+    '', '---', '', // the empty line matters: a line directly above --- becomes a heading
+    refOf(it),
+  ].join('\n');
+};
 /** Replace only the bot's own block, so anything developers wrote around it is kept. null = they removed the block: leave it alone. */
 export function mergeInfo(desc, info) {
   const start = desc.indexOf(HEAD);

@@ -72,14 +72,14 @@ await syncTrello();
 assert.equal(calls.length, 0, 'nothing changed: Trello is not contacted');
 
 // who logged it: the first reporter's username and ID (only the ID until the username is known)
-assert.match(cardOf(mic).desc, /^Logged by: Discord ID u-private$/m);
+assert.match(cardOf(mic).desc, /^- \*\*Logged by:\*\* Discord ID u-private$/m);
 prefs.setUsername('u-private', 'mic_player'); await syncTrello();
-assert.match(cardOf(mic).desc, /^Logged by: `mic_player` \(Discord ID u-private\)$/m, 'cards that already exist get it too');
+assert.match(cardOf(mic).desc, /^- \*\*Logged by:\*\* `mic_player` \(Discord ID u-private\)$/m, 'cards that already exist get it too');
 let asked = 0;
 setTrelloLookup(async (id) => { asked++; if (id === 'u-lost') throw new Error('Unknown User'); return `name_${id}`; });
 const found = file('u-new', 'Launch pad boost throws me out of the map'); const lost = file('u-lost', 'Emote wheel opens by itself while I hold the grip');
 await syncTrello(); await syncTrello();
-assert.match(cardOf(found).desc, /`name_u-new` \(Discord ID u-new\)/); assert.match(cardOf(lost).desc, /by: Discord ID u-lost/);
+assert.match(cardOf(found).desc, /`name_u-new` \(Discord ID u-new\)/); assert.match(cardOf(lost).desc, /by:\*\* Discord ID u-lost/);
 assert.equal(asked, 2, 'each person is looked up once, not every minute');
 { const real = Date.now; Date.now = () => real() + 301_000; setTrelloLookup(async (id) => `name_${id}`); await syncTrello(); Date.now = real; }
 assert.match(cardOf(lost).desc, /`name_u-lost` \(Discord ID u-lost\)/, 'a failed lookup is tried again and filled in');
@@ -91,13 +91,13 @@ Object.assign(cardOf(mic), { idList: 'L-To Do - Client', idLabels: ['B-Backend']
 reports.add(mic.id, 'u9', 'same here', 'Quest 3', null);
 await syncTrello();
 assert.equal(cardOf(mic).idList, 'L-To Do - Client', 'an update does not drag a moved card back');
-assert.match(cardOf(mic).desc, /^Dev notes above\n[^]*Status: New[^]*Players affected: 2[^]*\nand below$/, 'their notes stay around the updated block');
+assert.match(cardOf(mic).desc, /^Dev notes above\n[^]*Status:\*\* \S+ New[^]*Players affected:\*\* 2[^]*\nand below$/, 'their notes stay around the updated block');
 assert.deepEqual(cardOf(mic).idLabels, ['B-Backend'], 'their label stays');
 assert.equal(mergeInfo('rewritten by a developer', 'x'), null);
 
 // status -> list
 issues.setStatus(mic.id, 'in_progress', 'dev'); await syncTrello(); assert.equal(cardOf(mic).idList, 'L-Doing');
-issues.setStatus(mic.id, 'fixed', 'dev', '1.2'); await syncTrello(); assert.equal(cardOf(mic).idList, 'L-Done'); assert.match(cardOf(mic).desc, /Fixed in: 1\.2/);
+issues.setStatus(mic.id, 'fixed', 'dev', '1.2'); await syncTrello(); assert.equal(cardOf(mic).idList, 'L-Done'); assert.match(cardOf(mic).desc, /Fixed in:\*\* 1\.2/);
 issues.setStatus(mic.id, 'wont_fix', 'dev'); await syncTrello(); assert.equal(cardOf(mic).closed, true, "Won't fix archives");
 issues.setStatus(mic.id, 'new', null); await syncTrello();
 assert.equal(cardOf(mic).closed, false); assert.deepEqual(inBugs().slice(0, 2), ['━━ BACKEND', `#${mic.id} My`], 'reopened: back in Bugs, in the section of its current label');
@@ -134,7 +134,7 @@ assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username
   await both(); await both();
   assert.deepEqual(moves, [], 'the bot does not react to its own changes');
 
-  move(it, 'Doing'); await both(); assert.equal(status(it), 'in_progress'); assert.match(cardOf(it).desc, /Status: Being fixed/);
+  move(it, 'Doing'); await both(); assert.equal(status(it), 'in_progress'); assert.match(cardOf(it).desc, /Status:\*\* \S+ Being fixed/);
   move(it, 'To Do - Client'); await both(); assert.equal(status(it), 'in_progress', 'other lists change nothing');
   move(it, 'Done'); await both(); assert.equal(status(it), 'fixed');
   cardOf(it).dueComplete = true; await both(); assert.equal(status(it), 'fixed');
@@ -167,12 +167,12 @@ assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username
   const it = fileReport({ guildId: g, userId: 'u30', text: 'Tablet map is blank\nref g1-1-1\nsecond line', platform: 'Quest 3', version: '0.13', area: 'Website' }).issue;
   await syncTrello();
   const d = () => cardOf(it).desc;
-  assert.match(d(), /First report:\*\* Quest 3 · version: 0\.13\n> Tablet map is blank\n> ref g1-1-1\n> second line/);
+  assert.match(d(), /First report\*\* · Quest 3 · version \/ last update: 0\.13\n> Tablet map is blank\n> ref g1-1-1\n> second line/);
   assert.deepEqual(cardOf(it).idLabels, ['B-Website'], 'the label is what the player picked');
   const second = reports.add(it.id, 'u31', 'mine is blank since Tuesday', null, null);
   evidence.add({ issue_id: it.id, report_id: second, user_id: 'u31', kind: 'link', name: 'x', url: 'https://private.example/x' });
   await syncTrello();
-  assert.match(d(), /Report 2:\*\* 1 attachment[^\n]*\n> mine is blank since Tuesday/);
+  assert.match(d(), /Report 2\*\* · 1 attachment[^\n]*\n> mine is blank since Tuesday/);
   assert.ok(!d().includes('private.example') && !d().includes('u31'), 'no links, and only the first reporter is named');
 
   assert.match(d(), /^\*\*From the Discord issue tracker\*\*\n💬 [^\n]*`!reply`/, 'every card says how to message the players');
@@ -203,7 +203,7 @@ assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username
 
   // a fixed issue keeps its card when that has to be replaced, and shows who confirmed the fix
   issues.setStatus(it.id, 'fixed', 'dev'); events.add(it.id, 'status', 'dev', 'x'); events.add(it.id, 'confirmed', 'u30', null); await syncTrello();
-  assert.match(d(), /confirmed the fix: 1/); trelloCards.replace(it.id); await syncTrello(); assert.equal(cardOf(it).idList, 'L-Done');
+  assert.match(d(), /confirmed the fix:\*\* 1/); trelloCards.replace(it.id); await syncTrello(); assert.equal(cardOf(it).idList, 'L-Done');
 }
 
 // ---------- renaming and replying from Trello ----------
