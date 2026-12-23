@@ -73,6 +73,9 @@ const found = file('u-new', 'Launch pad boost throws me out of the map'); const 
 await syncTrello(); await syncTrello();
 assert.match(cardOf(found).desc, /`name_u-new` \(Discord ID u-new\)/); assert.match(cardOf(lost).desc, /by: Discord ID u-lost/);
 assert.equal(asked, 2, 'each person is looked up once, not every minute');
+{ const real = Date.now; Date.now = () => real() + 301_000; setTrelloLookup(async (id) => `name_${id}`); await syncTrello(); Date.now = real; }
+assert.match(cardOf(lost).desc, /`name_u-lost` \(Discord ID u-lost\)/, 'a failed lookup is tried again and filled in');
+assert.match(cardOf(mic).desc, /`name_u-private` \(Discord ID u-private\)/, 'a changed username is updated on the card');
 for (const it of [found, lost]) { issues.setStatus(it.id, 'wont_fix', 'dev'); } await syncTrello();
 
 // what developers do on Trello is kept
