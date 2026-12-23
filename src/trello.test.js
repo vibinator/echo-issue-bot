@@ -9,9 +9,9 @@ const { mergeInfo, setTrelloGap, syncTrello, trelloEnabled } = await import('./t
 setTrelloGap(0);
 
 const board = {
-  lists: ['To Do - Client', 'Doing', 'Done', 'Bugs'].map((name) => ({ id: `L-${name}`, name })),
+  lists: ['To Do - Client', 'Doing', 'Done', 'Discord Logged Bugs'].map((name) => ({ id: `L-${name}`, name })),
   labels: ['Servers', 'Backend', 'Client', 'Website'].map((name) => ({ id: `B-${name}`, name })),
-  cards: ['BACKEND', 'CLIENT', 'SERVER', 'WEBSITE'].map((n, i) => ({ id: `S-${n}`, name: `━━ ${n} BUGS ━━`, desc: '', idList: 'L-Bugs', idLabels: [], pos: (i + 1) * 1000, closed: false })),
+  cards: ['BACKEND', 'CLIENT', 'SERVER', 'WEBSITE'].map((n, i) => ({ id: `S-${n}`, name: `━━ ${n} BUGS ━━`, desc: '', idList: 'L-Discord Logged Bugs', idLabels: [], pos: (i + 1) * 1000, closed: false })),
 };
 let calls = []; let failWith = 0; let n = 0;
 const place = (pos, idList) => {
@@ -40,7 +40,7 @@ const g = 'g1';
 settings.set(g, 'ch', 'dev');
 const file = (userId, text, kind = 'bug') => fileReport({ guildId: g, userId, text, kind }).issue;
 const cardOf = (it) => board.cards.find((c) => c.name.startsWith(`#${it.id} `));
-const inBugs = () => board.cards.filter((c) => c.idList === 'L-Bugs' && !c.closed).sort((a, b) => a.pos - b.pos).map((c) => c.name.split(' ').slice(0, 2).join(' '));
+const inBugs = () => board.cards.filter((c) => c.idList === 'L-Discord Logged Bugs' && !c.closed).sort((a, b) => a.pos - b.pos).map((c) => c.name.split(' ').slice(0, 2).join(' '));
 
 const mic = file('u-private', 'My microphone is silent in voice chat. My name is Zanzibar and nobody hears me');
 assert.equal(trelloEnabled(), false);
@@ -99,9 +99,9 @@ await eraseUser({ channels: { fetch: async () => { throw new Error('none'); } } 
 assert.notEqual(cardOf(gone).id, before); assert.ok(!board.cards.some((c) => c.id === before)); assert.match(cardOf(gone).name, /Details removed/);
 
 // a renamed list is reported by name
-board.lists.find((l) => l.name === 'Bugs').name = 'Problems';
+board.lists.find((l) => l.name === 'Discord Logged Bugs').name = 'Problems';
 file('u6', 'Haptic feedback on the left controller buzzes forever');
-await assert.rejects(syncTrello(), /no list called "Bugs"/);
+await assert.rejects(syncTrello(), /no list called "Discord Logged Bugs"/);
 // the privacy screen says so while it is on, and still fits Discord's limit
 const { privacyPayload } = await import('./legal.js');
 const text = () => privacyPayload('123456789012345678', 90).embeds[0].data.description;

@@ -45,7 +45,7 @@ Copies **game bugs** to a Trello board; **install issues are never sent**. It wo
    `https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&name=Echo%20issue%20bot&key=YOUR_KEY`
 3. `TRELLO_BOARD_ID` is the code in the board's address (`trello.com/b/<this>/...`). Put all three in `.env` (or the YAML) and restart.
 
-**What goes where.** New and Seen go to **Bugs**, Being fixed to **Doing**, Fixed to **Done**; Can't reproduce and Won't fix archive the card. Other list names: `TRELLO_LIST_BUGS`, `TRELLO_LIST_DOING`, `TRELLO_LIST_DONE`. In Bugs, a card goes under its section card (such as "CLIENT BUGS") when there is one, and gets the Client, Servers or Backend label as a first guess from the category. Bugs that were already closed are not added.
+**What goes where.** New and Seen go to **Discord Logged Bugs**, Being fixed to **Doing**, Fixed to **Done**; Can't reproduce and Won't fix archive the card. Other list names: `TRELLO_LIST_BUGS`, `TRELLO_LIST_DOING`, `TRELLO_LIST_DONE`. A card goes under its section card (such as "CLIENT BUGS") when there is one, and gets the Client, Servers or Backend label as a first guess from the category. Bugs that were already closed are not added.
 
 **One way.** The bot checks for changes every minute and only sends what changed in Discord. Moving or editing a card on Trello doesn't change the issue in Discord, and stays as it is until that same thing changes in Discord. A card deleted on Trello is not brought back. When an issue is merged away, withdrawn or erased, its card is deleted **with any comments on it**.
 

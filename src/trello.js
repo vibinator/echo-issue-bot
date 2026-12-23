@@ -11,8 +11,8 @@ export const trelloEnabled = () => !!(env('TRELLO_KEY') && env('TRELLO_TOKEN') &
 const OPEN = ['new', 'seen', 'in_progress'];
 /** Which list a status belongs in; null = the card is archived. */
 const listFor = (status) => ({
-  new: env('TRELLO_LIST_BUGS', 'Bugs'),
-  seen: env('TRELLO_LIST_BUGS', 'Bugs'),
+  new: env('TRELLO_LIST_BUGS', 'Discord Logged Bugs'),
+  seen: env('TRELLO_LIST_BUGS', 'Discord Logged Bugs'),
   in_progress: env('TRELLO_LIST_DOING', 'Doing'),
   fixed: env('TRELLO_LIST_DONE', 'Done'),
 })[status] ?? null;
@@ -20,7 +20,7 @@ const listFor = (status) => ({
 /** First guess at the area (label + section) from the bot's category; developers can change the label on Trello and it stays. */
 const AREAS = { 'Network / Lag': 'Servers', 'Matchmaking / Lobby': 'Backend', 'Login / Account': 'Backend' };
 const areaFor = (category) => AREAS[category] ?? 'Client';
-/** "━━ CLIENT BUGS ━━" -> "client": the cards that divide the Bugs list into sections. */
+/** "━━ CLIENT BUGS ━━" -> "client": the cards that divide a list into sections. */
 const sectionOf = (name) => /^\W*(backend|client|server|website)s? bugs\W*$/i.exec(name)?.[1].toLowerCase() ?? null;
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
@@ -79,7 +79,7 @@ async function loadBoard() {
   return { cards, labels, listId };
 }
 
-/** Where a card goes in its list: the end of its area's section in Bugs, otherwise the top. */
+/** Where a card goes in its list: the end of its area's section, otherwise the top. */
 function position(board, idList, area, exceptId) {
   const inList = board.cards.filter((c) => c.idList === idList && !c.closed && c.id !== exceptId).sort((a, b) => a.pos - b.pos);
   const at = inList.findIndex((c) => { const s = sectionOf(c.name); return s && s === area.toLowerCase().replace(/s$/, ''); });
