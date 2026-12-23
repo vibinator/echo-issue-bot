@@ -232,7 +232,6 @@ async function alertDevs(issue, why) {
 }
 
 function panelPayload(guildId) {
-  const todo = guildId ? attention(guildId).total : 0;
   const open = guildId ? issues.list(guildId) : [];
   const count = (...st) => open.filter((x) => st.includes(x.status)).length;
   const waiting = count('new');
@@ -265,7 +264,7 @@ function panelPayload(guildId) {
     embeds: [embed],
     components: [
       row(btn('report', 'Report a problem', '📝', ButtonStyle.Primary), btn('browse', 'Known issues', '📋'), btn('mine', 'My issues', '📌'), btn('kb:browse', 'Quick fixes', '📚'),
-        todo ? btn('dev:menu', `Developer · ${todo} need attention`, '🔴', ButtonStyle.Danger) : btn('dev:menu', 'Developer', '🛠️')),
+        btn('dev:menu', 'Developer', '🛠️')), // players see this panel too, so what needs attention is only shown inside the menu
     ],
   };
 }
