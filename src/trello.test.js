@@ -3,15 +3,15 @@ process.env.EMBEDDINGS = 'off';
 process.env.DB_PATH = ':memory:';
 for (const k of Object.keys(process.env)) if (k.startsWith('TRELLO_') || k === 'GUILD_ID') delete process.env[k];
 const assert = (await import('node:assert/strict')).default;
-const { db, issues, reports, settings } = await import('./db.js');
+const { db, issues, prefs, reports, settings } = await import('./db.js');
 const { eraseUser, fileReport, mergeIssues } = await import('./service.js');
-const { mergeInfo, setTrelloGap, setTrelloWait, syncTrello, trelloEnabled } = await import('./trello.js');
+const { mergeInfo, setTrelloGap, setTrelloLookup, setTrelloWait, syncTrello, trelloEnabled } = await import('./trello.js');
 setTrelloGap(0);
 
 const board = {
-  lists: ['To Do - Client', 'Doing', 'Done', 'Bugs'].map((name) => ({ id: `L-${name}`, name })),
+  lists: ['To Do - Client', 'Doing', 'Done', 'Discord Logged Bugs'].map((name) => ({ id: `L-${name}`, name })),
   labels: ['Servers', 'Backend', 'Client', 'Website'].map((name) => ({ id: `B-${name}`, name })),
-  cards: ['BACKEND', 'CLIENT', 'SERVER', 'WEBSITE'].map((n, i) => ({ id: `S-${n}`, name: `━━ ${n} BUGS ━━`, desc: '', idList: 'L-Bugs', idLabels: [], pos: (i + 1) * 1000, closed: false })),
+  cards: ['BACKEND', 'CLIENT', 'SERVER', 'WEBSITE'].map((n, i) => ({ id: `S-${n}`, name: `━━ ${n} BUGS ━━`, desc: '', idList: 'L-Discord Logged Bugs', idLabels: [], pos: (i + 1) * 1000, closed: false })),
 };
 let calls = []; let failWith = 0; let n = 0;
 const place = (pos, idList) => {
@@ -40,7 +40,7 @@ const g = 'g1';
 settings.set(g, 'ch', 'dev');
 const file = (userId, text, kind = 'bug') => fileReport({ guildId: g, userId, text, kind }).issue;
 const cardOf = (it) => board.cards.find((c) => c.name.startsWith(`#${it.id} `));
-const inBugs = () => board.cards.filter((c) => c.idList === 'L-Bugs' && !c.closed).sort((a, b) => a.pos - b.pos).map((c) => c.name.split(' ').slice(0, 2).join(' '));
+const inBugs = () => board.cards.filter((c) => c.idList === 'L-Discord Logged Bugs' && !c.closed).sort((a, b) => a.pos - b.pos).map((c) => c.name.split(' ').slice(0, 2).join(' '));
 
 const mic = file('u-private', 'My microphone is silent in voice chat. My name is Zanzibar and nobody hears me');
 assert.equal(trelloEnabled(), false);
@@ -57,11 +57,23 @@ assert.equal(cardOf(old), undefined, 'bugs closed before it was turned on are no
 assert.deepEqual(inBugs(), ['━━ BACKEND', '━━ CLIENT', `#${mic.id} My`, '━━ SERVER', `#${lag.id} Huge`, '━━ WEBSITE'], 'cards sit in their section');
 assert.deepEqual(cardOf(mic).idLabels, ['B-Client']); assert.deepEqual(cardOf(lag).idLabels, ['B-Servers']);
 const sent = JSON.stringify(calls);
-for (const secret of ['Zanzibar', 'u-private', 'unknown sources']) assert.ok(!sent.includes(secret), `${secret} is not sent`);
+for (const secret of ['Zanzibar', 'u3', 'unknown sources']) assert.ok(!sent.includes(secret), `${secret} is not sent`);
 
 calls = [];
 await syncTrello();
 assert.equal(calls.length, 0, 'nothing changed: Trello is not contacted');
+
+// who logged it: the first reporter's username and ID (only the ID until the username is known)
+assert.match(cardOf(mic).desc, /^Logged by: Discord ID u-private$/m);
+prefs.setUsername('u-private', 'mic_player'); await syncTrello();
+assert.match(cardOf(mic).desc, /^Logged by: `mic_player` \(Discord ID u-private\)$/m, 'cards that already exist get it too');
+let asked = 0;
+setTrelloLookup(async (id) => { asked++; if (id === 'u-lost') throw new Error('Unknown User'); return `name_${id}`; });
+const found = file('u-new', 'Launch pad boost throws me out of the map'); const lost = file('u-lost', 'Emote wheel opens by itself while I hold the grip');
+await syncTrello(); await syncTrello();
+assert.match(cardOf(found).desc, /`name_u-new` \(Discord ID u-new\)/); assert.match(cardOf(lost).desc, /by: Discord ID u-lost/);
+assert.equal(asked, 2, 'each person is looked up once, not every minute');
+for (const it of [found, lost]) { issues.setStatus(it.id, 'wont_fix', 'dev'); } await syncTrello();
 
 // what developers do on Trello is kept
 Object.assign(cardOf(mic), { idList: 'L-To Do - Client', idLabels: ['B-Backend'], desc: `Dev notes above\n${cardOf(mic).desc}\nand below` });
@@ -97,6 +109,7 @@ const gone = file('u-erase', 'Cosmetic decal skin vanishes from my locker'); iss
 const before = cardOf(gone).id;
 await eraseUser({ channels: { fetch: async () => { throw new Error('none'); } } }, g, 'u-erase'); await syncTrello();
 assert.notEqual(cardOf(gone).id, before); assert.ok(!board.cards.some((c) => c.id === before)); assert.match(cardOf(gone).name, /Details removed/);
+assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username('u-erase'), null, 'and nobody is named any more');
 
 // ---------- Trello -> Discord ----------
 {
@@ -114,17 +127,17 @@ assert.notEqual(cardOf(gone).id, before); assert.ok(!board.cards.some((c) => c.i
   move(it, 'To Do - Client'); await both(); assert.equal(status(it), 'in_progress', 'other lists change nothing');
   move(it, 'Done'); await both(); assert.equal(status(it), 'fixed');
   cardOf(it).dueComplete = true; await both(); assert.equal(status(it), 'fixed');
-  move(it, 'Bugs'); await both(); assert.equal(status(it), 'seen', 'back to Bugs reopens'); assert.equal(cardOf(it).dueComplete, false, 'and unticks it');
+  move(it, 'Discord Logged Bugs'); await both(); assert.equal(status(it), 'seen', 'back to the bugs list reopens'); assert.equal(cardOf(it).dueComplete, false, 'and unticks it');
   cardOf(it).dueComplete = true; await both(); assert.equal(status(it), 'fixed', 'ticking closes it'); assert.equal(cardOf(it).idList, 'L-Done', 'and the card goes to Done');
   assert.equal(moves.length, 4);
   issues.setStatus(it.id, 'new', null); await both();
-  assert.equal(cardOf(it).idList, 'L-Bugs'); assert.equal(cardOf(it).dueComplete, false); await both(); assert.equal(moves.length, 4, 'reopened in Discord stays reopened');
+  assert.equal(cardOf(it).idList, 'L-Discord Logged Bugs'); assert.equal(cardOf(it).dueComplete, false); await both(); assert.equal(moves.length, 4, 'reopened in Discord stays reopened');
 
   // archiving, or a move put back in time, changes nothing
   cardOf(it).closed = true; await both(); assert.equal(status(it), 'new'); cardOf(it).closed = false;
   setTrelloWait(60_000);
   move(it, 'Done'); await both(); assert.equal(status(it), 'new', 'not straight away');
-  move(it, 'Bugs'); await both(); setTrelloWait(0); await both(); assert.equal(status(it), 'new', 'put back in time: nothing happened');
+  move(it, 'Discord Logged Bugs'); await both(); setTrelloWait(0); await both(); assert.equal(status(it), 'new', 'put back in time: nothing happened');
 
   // both sides changed: Discord wins
   move(it, 'Done'); issues.setStatus(it.id, 'in_progress', 'dev'); await both();
@@ -139,9 +152,9 @@ assert.notEqual(cardOf(gone).id, before); assert.ok(!board.cards.some((c) => c.i
 }
 
 // a renamed list is reported by name
-board.lists.find((l) => l.name === 'Bugs').name = 'Problems';
+board.lists.find((l) => l.name === 'Discord Logged Bugs').name = 'Problems';
 file('u6', 'Haptic feedback on the left controller buzzes forever');
-await assert.rejects(syncTrello(), /no list called "Bugs"/);
+await assert.rejects(syncTrello(), /no list called "Discord Logged Bugs"/);
 // the privacy screen says so while it is on, and still fits Discord's limit
 const { privacyPayload } = await import('./legal.js');
 const text = () => privacyPayload('123456789012345678', 90).embeds[0].data.description;

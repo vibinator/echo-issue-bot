@@ -133,6 +133,7 @@ addColumn('user_prefs', 'display_name', 'TEXT'); // no longer used (it was one n
 db.exec('UPDATE user_prefs SET display_name = NULL WHERE display_name IS NOT NULL');
 // A name is remembered per server (the nickname they use THERE) and only for people who report or take issues.
 db.exec('CREATE TABLE IF NOT EXISTS user_names (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (guild_id, user_id))');
+db.exec('CREATE TABLE IF NOT EXISTS user_handles (user_id TEXT PRIMARY KEY, username TEXT NOT NULL)'); // Discord usernames, only of people named on a Trello card
 db.exec('CREATE TABLE IF NOT EXISTS issue_seen (issue_id INTEGER NOT NULL, user_id TEXT NOT NULL, seen_at INTEGER NOT NULL, PRIMARY KEY (issue_id, user_id))');
 addColumn('evidence', 'path', 'TEXT'); // uploaded files live in the private evidence folder; this is their relative path
 addColumn('settings', 'article_role_id', 'TEXT');    // can manage knowledge articles without being a full developer
@@ -469,7 +470,11 @@ export const prefs = {
   setDmOff: (userId, off) => stmt(
     'INSERT INTO user_prefs (user_id, dm_off) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET dm_off = excluded.dm_off'
   ).run(userId, off ? 1 : 0),
-  delete: (userId) => { stmt('DELETE FROM user_prefs WHERE user_id = ?').run(userId); stmt('DELETE FROM user_names WHERE user_id = ?').run(userId); },
+  delete: (userId) => { stmt('DELETE FROM user_prefs WHERE user_id = ?').run(userId); stmt('DELETE FROM user_names WHERE user_id = ?').run(userId); stmt('DELETE FROM user_handles WHERE user_id = ?').run(userId); },
+  username: (userId) => stmt('SELECT username FROM user_handles WHERE user_id = ?').get(userId)?.username ?? null,
+  setUsername: (userId, username) => stmt(
+    'INSERT INTO user_handles (user_id, username) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET username = excluded.username'
+  ).run(userId, username),
   name: (userId, guildId) => stmt('SELECT name FROM user_names WHERE guild_id = ? AND user_id = ?').get(guildId, userId)?.name ?? null,
   setName: (userId, guildId, name) => stmt(
     'INSERT INTO user_names (guild_id, user_id, name) VALUES (?, ?, ?) ON CONFLICT(guild_id, user_id) DO UPDATE SET name = excluded.name'

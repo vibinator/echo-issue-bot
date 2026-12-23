@@ -17,6 +17,7 @@ Per server, in a database on the operator's own hardware:
 | Issues you **follow** | to DM you when they change |
 | Your **DM preference** | so you can turn DMs off |
 | Your **display name in this server** | shown on issue cards instead of a numeric ID. Saved only when you send a report or take an issue as a developer (not when you just browse), per server, and deleted with your data |
+| Your Discord **username** | only if Trello is on (see below) and you were the first to report a game bug: to show developers who logged it. Deleted with your data |
 | Each issue's status history and which developer made changes | to show progress and for developer coordination |
 
 The bot does **not** read general messages in the server. It only receives the forms, buttons and menus people use and the `/setup` command. It does not request any privileged Discord intents.
@@ -26,7 +27,7 @@ Only to run the issue tracker: group similar reports (word-similarity run locall
 
 The data is **not sold, used for advertising, or used to train AI models**, and is not shared with third parties except as described next. No third-party analytics are used.
 
-**Trello (only if the operator turned it on).** Game bugs, but not install issues, are copied to the developers' board on Trello, a service run by Atlassian: the issue's number, **title (taken from the first report's text)**, status, priority, category, number of players affected and fixed version. Your name, user ID, full report and attachments are not sent. Anyone who can see that board can see this. When your data is deleted, a card whose title came from your report is deleted too, normally within a few minutes.
+**Trello (only if the operator turned it on).** Game bugs, but not install issues, are copied to the developers' board on Trello, a service run by Atlassian: the issue's number, **title (taken from the first report's text)**, status, priority, category, number of players affected, fixed version, and the **Discord username and user ID of whoever reported it first**. Your full report and attachments are not sent. Anyone who can see that board can see this. When you use **Delete my data**, a card that names you is deleted too, normally within a few minutes. If you only withdraw a report from an issue other players also reported, the card stops naming you, but Trello can keep the earlier text in the card's history.
 
 ## Who can see it
 - Anyone in the server who opens **Known issues** from the control panel can see an issue's title (taken from the first line of the first report), the text of each report, your name, and *how many* attachments it has.

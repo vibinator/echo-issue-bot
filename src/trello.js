@@ -2,7 +2,7 @@
 // Discord -> Trello: everything about a bug. Trello -> Discord: only its status, when a person moves or ticks its card.
 // Once a minute the bugs in the database are compared with the cards made for them and only the differences are sent, so
 // merges, splits, withdrawals and erased data are all covered without a hook in every button. Install issues are never sent.
-import { issues, settings, trelloCards } from './db.js';
+import { issues, prefs, reports, settings, trelloCards } from './db.js';
 import { PRIORITIES, STATUSES } from './render.js';
 
 const API = 'https://api.trello.com/1';
@@ -13,8 +13,8 @@ export const trelloEnabled = () => !!(env('TRELLO_KEY') && env('TRELLO_TOKEN') &
 const OPEN = ['new', 'seen', 'in_progress'];
 /** Which list a status belongs in; null = the card is archived. */
 const listFor = (status) => ({
-  new: env('TRELLO_LIST_BUGS', 'Bugs'),
-  seen: env('TRELLO_LIST_BUGS', 'Bugs'),
+  new: env('TRELLO_LIST_BUGS', 'Discord Logged Bugs'),
+  seen: env('TRELLO_LIST_BUGS', 'Discord Logged Bugs'),
   in_progress: env('TRELLO_LIST_DOING', 'Doing'),
   fixed: env('TRELLO_LIST_DONE', 'Done'),
 })[status] ?? null;
@@ -22,16 +22,37 @@ const listFor = (status) => ({
 /** First guess at the area (label + section) from the bot's category; developers can change the label on Trello and it stays. */
 const AREAS = { 'Network / Lag': 'Servers', 'Matchmaking / Lobby': 'Backend', 'Login / Account': 'Backend' };
 const areaFor = (category) => AREAS[category] ?? 'Client';
-/** "━━ CLIENT BUGS ━━" -> "client": the cards that divide the Bugs list into sections. */
+/** "━━ CLIENT BUGS ━━" -> "client": the cards that divide a list into sections. */
 const sectionOf = (name) => /^\W*(backend|client|server|website)s? bugs\W*$/i.exec(name)?.[1].toLowerCase() ?? null;
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-// ---------- what a card says (never report text, names, user ids, developer notes or attachments) ----------
+// ---------- who logged it: whoever sent the first report ----------
+const loggerOf = (it) => { const id = reports.earliest(it.id)?.user_id; return id && id !== '0' ? id : null; }; // '0' = erased at their request
+function loggedBy(it) {
+  const id = loggerOf(it);
+  const name = id && prefs.username(id)?.replaceAll('`', '');
+  return id ? [`Logged by: ${name ? `\`${name}\` (Discord ID ${id})` : `Discord ID ${id}`}`] : [];
+}
+let lookUpUsername = async () => null; // set by startTrello
+export const setTrelloLookup = (fn) => { lookUpUsername = fn; };
+const lookedUp = new Map(); // user id -> when; one that can't be found is tried again after an hour, and the card shows the ID until then
+async function learnUsernames(list) {
+  for (const it of list) {
+    const id = loggerOf(it);
+    if (!id || prefs.username(id) || Date.now() - (lookedUp.get(id) ?? 0) < 3600_000) continue;
+    lookedUp.set(id, Date.now());
+    const name = await lookUpUsername(id).catch(() => null);
+    if (name && loggerOf(it) === id) prefs.setUsername(id, name); // checked again: they may have erased their data meanwhile
+  }
+}
+
+// ---------- what a card says (never the full report, developer notes or attachments) ----------
 const HEAD = '**From the Discord issue tracker**';
 const refOf = (it) => `ref ${it.guild_id}-${it.id}-${it.created_at}`; // finds the card again if the bot stopped before saving its id
 const cardName = (it) => `#${it.id} ${it.title.replace(/\s+/g, ' ').trim()}`;
 const cardInfo = (it) => [
   HEAD,
+  ...loggedBy(it),
   `Status: ${STATUSES[it.status]?.label ?? it.status}`,
   `Priority: ${PRIORITIES[it.priority]?.label ?? it.priority}`,
   `Category: ${it.category}`,
@@ -83,7 +104,7 @@ async function loadBoard() {
   return { cards, labels, listId, listName };
 }
 
-/** Where a card goes in its list: the end of its area's section in Bugs, otherwise the top. */
+/** Where a card goes in its list: the end of its area's section, otherwise the top. */
 function position(board, idList, area, exceptId) {
   const inList = board.cards.filter((c) => c.idList === idList && !c.closed && c.id !== exceptId).sort((a, b) => a.pos - b.pos);
   const at = inList.findIndex((c) => { const s = sectionOf(c.name); return s && s === area.toLowerCase().replace(/s$/, ''); });
@@ -212,6 +233,7 @@ export async function syncTrello(onMove = null) {
       bugs = readBugs();
     }
     const rows = new Map(trelloCards.forGuild(guild).map((r) => [r.issue_id, r]));
+    await learnUsernames([...bugs.values()].filter((it) => (rows.has(it.id) ? rows.get(it.id).card_id : OPEN.includes(it.status))));
     // Old closed bugs are not dug up: a card is only started for a bug that is still open. Oldest first, so they read in order.
     const todo = [...bugs.values()].sort((a, b) => a.id - b.id).filter((it) => {
       const row = rows.get(it.id);
@@ -235,8 +257,9 @@ export async function syncTrello(onMove = null) {
 
 let lastError = '';
 /** Check once a minute. A problem is logged once, not every minute, and never affects the Discord side. */
-export function startTrello(onMove) {
+export function startTrello(client, onMove) {
   if (!trelloEnabled()) return;
+  setTrelloLookup(async (id) => (await client.users.fetch(id)).username);
   const run = async () => {
     try {
       const r = await syncTrello(onMove);

@@ -2266,7 +2266,7 @@ client.once('clientReady', async () => {
   // Counts on the panel come straight from the database; re-check every minute so merges, removals, withdrawals and article changes show up too.
   setInterval(() => { for (const cfg of settings.all()) if (cfg.panel_message_id) refreshPanel(cfg.guild_id); }, 60_000).unref?.();
 
-  startTrello(applyTrelloStatus); // game bugs <-> Trello board, if TRELLO_* is set
+  startTrello(client, applyTrelloStatus); // game bugs <-> Trello board, if TRELLO_* is set
 
   // Self-update (AUTO_UPDATE=on): look for a newer version every 10 minutes; install it and restart.
   if (process.env.AUTO_UPDATE === 'on') {
