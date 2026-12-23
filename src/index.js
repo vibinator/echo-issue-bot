@@ -14,7 +14,7 @@ import { errorMessage, explainError, fileFailureReason } from './errors.js';
 import { pathToFileURL } from 'node:url';
 import { MAX_FILE_MB, readStored, storedSize } from './evidenceStore.js';
 import {
-  attachEvidence, readScreenshots, purgeEvidence, duplicatePairs, fileReport, findFixedMatch, mergeIssues, notifyReporters, removeMessage, retireMessage,
+  attachEvidence, readScreenshots, purgeEvidence, duplicatePairs, fileReport, findFixedMatch, joinIssue, similarIssues, warmIssues, mergeIssues, notifyReporters, removeMessage, retireMessage,
   eraseUser, purgeExpired, archiveFixedThreads, autoMergeDuplicates, rematchReport, splitReport, syncMessage, threadSay, openTalkThread, syncTalkThread, talkIntro, talkSay, talkReport, carryTalkOnMerge, processPrevious, catchUpThreads,
 } from './service.js';
 import { faqEntries, KB, suggest } from './kb.js';
@@ -769,6 +769,42 @@ async function articleHints(i, issue, text, kind) {
   return top.map((m) => new EmbedBuilder().setColor(0xfee75c).setTitle(`📚 Might help while you wait: ${trunc(m.title, 200)}`).setDescription(trunc(m.fix, 4000)).setFooter({ text: `Source: ${m.source}` }));
 }
 
+/** "Is it one of these?" – the player knows best, so they can put their own report on an issue that already exists. */
+const sameMenu = (reportId, list, placeholder = 'Same problem as one of these?') => row(new StringSelectMenuBuilder().setCustomId(`same:${reportId}`)
+  .setPlaceholder(placeholder).addOptions(list.map((it) => ({
+    label: trunc(`#${it.id} ${it.title}`, 100), value: String(it.id), emoji: STATUSES[it.status]?.emoji,
+    description: trunc(`${STATUSES[it.status]?.label ?? it.status} · ${it.category} · ${it.reporters} player${it.reporters === 1 ? '' : 's'}`, 100),
+  }))));
+
+/** Opened from My issues: every issue of the same type, likeliest first. */
+async function samePickPayload(report) {
+  const list = await similarIssues(report.id, { limit: 25, all: true });
+  const back = row(btn(`trk:${report.issue_id}`, 'Back', '⬅️'));
+  if (!list.length) return { content: 'There are no other issues to choose from yet.', embeds: [], components: [back] };
+  return {
+    content: `**Is your problem the same as one of these?** The most similar ones come first. Pick one to read it – nothing changes until you confirm.\n> ${trunc(report.text.replace(/\s+/g, ' '), 300)}`,
+    embeds: [], components: [sameMenu(report.id, list, 'Pick an issue to read it…'), back],
+  };
+}
+
+/** What the picked issue is about, before anything is moved. */
+function samePreviewPayload(report, issue) {
+  const first = reports.earliest(issue.id);
+  const st = STATUSES[issue.status] ?? STATUSES.new;
+  const embed = new EmbedBuilder().setColor(st.color).setTitle(trunc(`#${issue.id} · ${issue.title}`, 256))
+    .addFields(
+      { name: 'Status', value: `${st.emoji} ${st.label}${issue.status === 'fixed' && issue.fixed_version ? ` in \`${issue.fixed_version}\`` : ''}`, inline: true },
+      { name: 'Players affected', value: String(reports.stats(issue.id).users), inline: true },
+    );
+  if (first?.text) embed.setDescription(trunc(first.text, 1000));
+  if (issue.dev_note) embed.addFields({ name: '💬 Note from the developers', value: trunc(issue.dev_note, 1000) });
+  return {
+    content: `**Is this the same problem as yours?** If so, your report is added to it, so the developers see everything in one place.${issue.status === 'fixed' ? '\n⚠️ This one is marked fixed. Say yes only if it still happens to you: that reopens it.' : ''}`,
+    embeds: [embed],
+    components: [row(btn(`sameok:${report.id}:${issue.id}`, 'Yes, same problem', '✅', ButtonStyle.Success), btn(`samepick:${report.id}`, 'No, show the list', '↩️'))],
+  };
+}
+
 async function submitReport(i, { text, platform, version, evidence, kind = 'bug' }) {
   rememberName(i);
   const cfg = cfgOf(i.guildId);
@@ -792,11 +828,12 @@ async function submitReport(i, { text, platform, version, evidence, kind = 'bug'
   const evidenceLine = (saved ? `\n📎 Saved ${countLine(saved)} with your report – only you and the developers can see them.` : '') + failNote(ev);
   const next = '\nYou\'ll get a message when its status changes. See everything under **My issues**.';
   const hints = await articleHints(i, fresh, text, kind);
+  const alike = await similarIssues(res.reportId).catch((e) => { console.error(`Could not look for similar issues: ${e.message}`); return []; }); // the report is already saved: never fail it for this
 
   if (res.created) {
     return {
-      content: `✅ **Thanks – your report has been sent!**\nIt's now ${fresh.kind === 'install' ? '🔧 install issue' : '🐞 issue'} **#${fresh.id}** (${fresh.category}).${where}${evidenceLine}${next}`,
-      embeds: hints, components: [],
+      content: `✅ **Thanks – your report has been sent!**\nIt's now ${fresh.kind === 'install' ? '🔧 install issue' : '🐞 issue'} **#${fresh.id}** (${fresh.category}).${where}${evidenceLine}${next}${alike.length ? '\n\n👀 **Is it the same problem as one of these?** Pick it below to check. If none fits, you\'re done.' : ''}`,
+      embeds: hints, components: alike.length ? [sameMenu(res.reportId, alike)] : [],
     };
   }
 
@@ -811,12 +848,12 @@ async function submitReport(i, { text, platform, version, evidence, kind = 'bug'
     );
   if (fresh.dev_note) embed.addFields({ name: '💬 Note from the developers', value: trunc(fresh.dev_note, 1000) });
   return {
-    content: `🔗 **We found a similar issue, so your report was added to it.**\nNothing more to do – you'll be messaged when it moves. If that's not the same problem, press **Make it a separate issue**.${res.reopened ? '\n⚠️ That issue had been marked fixed, so it has been reopened for the developers to look at again.' : ''}${where}${evidenceLine}${next}`,
+    content: `🔗 **We found a similar issue, so your report was added to it.**\nNothing more to do – you'll be messaged when it moves. If that's not the same problem, ${alike.length ? 'pick the right one from the list, or ' : ''}press **Make it a separate issue**.${res.reopened ? '\n⚠️ That issue had been marked fixed, so it has been reopened for the developers to look at again.' : ''}${where}${evidenceLine}${next}`,
     embeds: [embed, ...hints],
     components: [row(
       btn(`trk:${fresh.id}`, 'See how it\'s going', '📌'),
       btn(`split:${res.reportId}`, 'Make it a separate issue', '↩️', ButtonStyle.Danger),
-    )],
+    ), ...(alike.length ? [sameMenu(res.reportId, alike, 'Or is it really one of these?')] : [])],
   };
 }
 
@@ -958,6 +995,7 @@ function trackPayload(i, issue) {
   const nav = [btn('mine:back', 'Back', '⬅️')];
   // Joined an issue with other players? You can always take your report out into its own issue.
   if (mine && stats.total > 1) nav.push(btn(`splitask:${mine.id}`, 'Make it a separate issue', '↩️')); // asks first (see splitask:)
+  if (mine && (stats.total > 1 || (issue.status === 'new' && !issue.owner_id && !issue.dev_note))) nav.push(btn(`samepick:${mine.id}`, 'Same as another issue', '🔗')); // see joinIssue for when it may move
   if (!mine) nav.push(btn(`follow:${issue.id}`, watchers.has(issue.id, i.user.id) ? 'Unfollow' : 'Follow', watchers.has(issue.id, i.user.id) ? '🔕' : '🔔'));
   rows.push(row(...nav));
   return { content: '', embeds: [embed], components: rows };
@@ -1413,6 +1451,40 @@ async function answerInteraction(i) {
       return i.editReply({
         content: `✅ **Done – your report is now its own issue, #${res.fresh.id}.** It was taken out of #${before.id}, so the two are no longer linked. You'll get updates for #${res.fresh.id}.`,
         embeds: [], components: [row(btn(`trk:${res.fresh.id}`, 'See how it\'s going', '📌'))],
+      });
+    }
+
+    // "It's the same problem as #12": pick -> read it -> confirm.
+    if (/^(same|samepick|sameok):/.test(id)) {
+      const report = reports.get(Number(id.split(':')[1]));
+      if (!report || report.user_id !== i.user.id) return i.reply({ content: 'You can only change your own reports.', flags: EPH });
+      await i.deferUpdate(); // comparing by meaning can take a few seconds
+      if (id.startsWith('samepick:')) return i.editReply(await samePickPayload(report));
+      const target = issues.get(Number(id.startsWith('sameok:') ? id.split(':')[2] : i.values[0]));
+      const gone = async () => i.editReply({ ...(await samePickPayload(report)), content: 'That issue is no longer available. Pick another one, or leave your report as it is.' });
+      if (!target || target.guild_id !== i.guildId) return gone();
+      if (id.startsWith('same:')) return i.editReply(samePreviewPayload(report, target));
+      await threadWork.get(report.issue_id); // a just-sent report may still be getting its developer thread
+      const res = joinIssue(report.id, target.id);
+      if (!res) return gone();
+      const see = btn(`trk:${res.to.id}`, 'See how it\'s going', '📌');
+      if (res.action === 'same') return i.editReply({ content: `👍 Your report is already part of **#${res.to.id}**.`, embeds: [], components: [row(see)] });
+      if (res.action === 'locked') {
+        return i.editReply({ content: `The developers are already working on your report as **#${res.from.id}**, so it can't be moved. They can merge the two if it's the same problem.`, embeds: [], components: [row(btn(`trk:${res.from.id}`, 'See how it\'s going', '📌'))] });
+      }
+      if (res.fromDeleted) await retireMessage(client, res.from, res.to.id);
+      else await syncMessage(client, issues.get(res.from.id), trackerChannel(i));
+      await syncMessage(client, res.to, trackerChannel(i));
+      afterAnswer(i, res.to.id, async () => {
+        await threadSay(client, res.to, `🔗 A player said their report (#${res.from.id}) is the same problem, so it was added here.${res.reopened ? ' That reopened this issue.' : ''}`);
+        await syncTalkThread(client, res.to);
+        await talkReport(client, res.to, { label: `🔗 Report moved here from #${res.from.id} by the player:`, userId: report.user_id, text: report.text, platform: report.platform, version: report.version });
+        if (res.reopened) await alertDevs(res.to, 'reopened');
+      });
+      refreshPanel(i.guildId);
+      return i.editReply({
+        content: `✅ **Thanks – your report is now part of #${res.to.id} – ${trunc(res.to.title, 80)}.**${res.fromDeleted ? ` #${res.from.id} was removed, so there is no duplicate.` : ''}${res.reopened ? '\n⚠️ That issue had been marked fixed, so it has been reopened for the developers to look at again.' : `\nStatus: ${STATUSES[res.to.status]?.emoji ?? ''} ${STATUSES[res.to.status]?.label ?? res.to.status}.`}\nYou'll get a message when it changes.`,
+        embeds: [], components: [row(see, ...(reports.stats(res.to.id).total > 1 ? [btn(`splitask:${report.id}`, 'Undo – make it separate', '↩️')] : []))],
       });
     }
 
@@ -2220,7 +2292,7 @@ client.once('clientReady', async () => {
   // Load the meaning model in the background (the bot answers by words until it's ready), then have it read every answer once,
   // so the first player to send a report doesn't wait for that.
   warmEmbeddings().then(async (ready) => {
-    if (ready) for (const cfg of settings.all()) await semanticScores('warm up', articles.list(cfg.guild_id, { enabledOnly: true }));
+    if (ready) for (const cfg of settings.all()) { await semanticScores('warm up', articles.list(cfg.guild_id, { enabledOnly: true })); await warmIssues(cfg.guild_id); }
   }).catch((e) => console.error('Could not prepare meaning-based matching:', e.message));
   suggest('warm up the word cache so the first player is not slower than the rest', [], 1); // fills the matcher's caches
   for (const cfg of settings.all()) try {

@@ -102,6 +102,33 @@ async function vectorsFor(id, lines) {
   return vecs;
 }
 
+const ISSUE_WAIT_MS = 4000; // the player is waiting for their confirmation: after this, words alone decide (the rest is ready next time)
+const MAX_ISSUES = 300;     // the newest ones
+/**
+ * How close in meaning is `text` to each issue? issueDocs: [{ id, title, texts }], newest first. Returns Map(issue id -> cosine 0..1),
+ * the best of the title and each report. Empty when the model isn't ready.
+ */
+export async function issueMeaning(guildId, text, issueDocs) {
+  if (!embedder) { warmEmbeddings(); return new Map(); }
+  const work = async () => {
+    const out = new Map();
+    const prefix = `i:${guildId}:`;
+    const docs = issueDocs.slice(0, MAX_ISSUES);
+    const known = new Set(issueDocs.map((d) => prefix + d.id));
+    for (const key of vecCache.keys()) if (key.startsWith(prefix) && !known.has(key)) vecCache.delete(key); // nothing is kept of removed issues
+    const qv = await embedOne(text.trim());
+    for (const d of docs) {
+      const lines = [...new Set([d.title, ...d.texts.slice(0, 8).map((t) => t.slice(0, 300))].map((l) => l.trim()).filter((l) => l.length >= 3))];
+      if (lines.length) out.set(d.id, Math.max(...(await vectorsFor(prefix + d.id, lines)).map((v) => dot(v, qv))));
+    }
+    return out;
+  };
+  let timer;
+  try {
+    return await Promise.race([work(), new Promise((res) => { timer = setTimeout(() => res(new Map()), ISSUE_WAIT_MS); })]);
+  } catch (e) { console.warn('Meaning-based matching failed for one request:', e.message); return new Map(); } finally { clearTimeout(timer); }
+}
+
 /**
  * How close in meaning is `text` to each answer? Returns Map(id -> cosine 0..1) using the same ids as suggest()
  * ("a:12" for server articles, "kb:id" for built-in answers). Empty when the model isn't ready, so callers never wait on it.

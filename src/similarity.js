@@ -310,11 +310,15 @@ export function similarPairs(docs, floor = 0.12) {
   return out.sort((x, y) => y.score - x.score);
 }
 
-/** docs: [{id, text}]. Returns [{id, score}] sorted best first. */
+/**
+ * docs: [{id, text, parts?}]. Returns [{id, score}] sorted best first. `parts` are the separate reports inside `text`: a document
+ * scores as well as its best part, so an issue doesn't get harder to match the more reports (and different words) it collects.
+ */
 export function rankSimilar(query, docs) {
   if (!docs.length) return [];
   trimCaches();
   const analysed = docs.map((d) => analyse(d.text));
+  const analysedParts = docs.map((d) => (d.parts ?? []).map((t) => analyse(t)));
   // Typos in the query that aren't domain words are snapped to the closest word used in existing issues.
   const docVocab = new Set();
   for (const d of analysed) for (const w of d.words) docVocab.add(w);
@@ -330,11 +334,13 @@ export function rankSimilar(query, docs) {
     const fixed = fuzzyMap(w, qVocab, qBuckets);
     if (fixed !== w) typos.set(w, fixed);
   }
-  const fixedDocs = analysed.map((d) => {
+  const fixTypos = (d) => {
     if (!typos.size || !d.words.some((w) => typos.has(w))) return d;
     const uni = d.uni.map((w) => typos.get(w) ?? w);
     return { words: [...new Set(uni)], terms: termsOf(uni) };
-  });
+  };
+  const fixedDocs = analysed.map(fixTypos);
+  const fixedParts = analysedParts.map((list) => list.map(fixTypos));
   const q = termsOf(qUni);
   const idf = rarity([...fixedDocs.map((d) => d.terms), q], docs.length + 1);
   const qWeights = new Float64Array(TOKEN_ID.size); // token -> its weight in the query (0 = not in it)
@@ -346,19 +352,24 @@ export function rankSimilar(query, docs) {
   }
   qNorm = Math.sqrt(qNorm) || 1;
   const qWords = new Set(qUni.filter((t) => !isGeneric(t)));
+  const alike = ({ terms: { ids, weights } }) => {
+    let dot = 0;
+    let norm = 0;
+    for (let k = 0; k < ids.length; k++) {
+      const w = weights[k] * idf(ids[k]);
+      norm += w * w;
+      dot += w * qWeights[ids[k]];
+    }
+    return dot / (qNorm * (Math.sqrt(norm) || 1));
+  };
   return docs
     .map((d, i) => {
-      const { words, terms: { ids, weights } } = fixedDocs[i];
-      let dot = 0;
-      let norm = 0;
-      for (let k = 0; k < ids.length; k++) {
-        const w = weights[k] * idf(ids[k]);
-        norm += w * w;
-        dot += w * qWeights[ids[k]];
-      }
+      const { words } = fixedDocs[i];
+      let score = alike(fixedDocs[i]);
+      for (const p of fixedParts[i]) score = Math.max(score, alike(p));
       let shared = 0; // how many meaningful words (not "broken", "issue", "weird"…) the two texts really share, typos and synonyms allowed for
       for (const w of words) if (qWords.has(w)) shared++;
-      return { id: d.id, score: dot / (qNorm * (Math.sqrt(norm) || 1)), shared };
+      return { id: d.id, score, shared };
     })
     .sort((a, b) => b.score - a.score);
 }

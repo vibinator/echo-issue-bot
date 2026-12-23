@@ -5,6 +5,7 @@ import { kindOfFile, kindOfLink, linkName } from './evidence.js';
 import { readStored, removeReportFiles, saveFromUrl } from './evidenceStore.js';
 import { readImageText } from './ocr.js';
 import { rankSimilar, similarPairs } from './similarity.js';
+import { issueMeaning } from './embed.js';
 import { detectCategory, INSTALL_CATEGORY } from './categories.js';
 import { renderIssue, STATUSES } from './render.js';
 import { trunc } from './text.js';
@@ -39,8 +40,7 @@ const categoryFor = (text, kind) => (kind === 'install' ? INSTALL_CATEGORY : det
  */
 export function fileReport({ guildId, userId, text, platform, version, kind = 'bug', threshold = MATCH_THRESHOLD }) {
   // Only compare with issues of the same type: an install problem is never merged into a game bug.
-  const ranked = rankSimilar(text, issues.withText(guildId, kind));
-  const best = ranked[0];
+  const best = rankSimilar(text, issues.forMatching(guildId, kind))[0];
 
   if (best && best.score >= threshold) {
     const issue = issues.get(best.id);
@@ -63,10 +63,81 @@ export function fileReport({ guildId, userId, text, platform, version, kind = 'b
 
 /** If this text would join an issue that is already marked fixed, return that issue (so the reporter can be told first). */
 export function findFixedMatch({ guildId, text, kind = 'bug', threshold = MATCH_THRESHOLD }) {
-  const best = rankSimilar(text, issues.withText(guildId, kind))[0];
+  const best = rankSimilar(text, issues.forMatching(guildId, kind))[0];
   if (!best || best.score < threshold) return null;
   const issue = issues.get(best.id);
   return issue?.status === 'fixed' ? issue : null;
+}
+
+/**
+ * Issues a player may recognise as their own problem, likeliest first: alike in words, or in meaning when the sentence model is
+ * running ("can't find a game" ~ "queue never ends"). Only ever suggested – a report is never moved on meaning alone.
+ */
+export async function similarIssues(reportId, { limit = 10, all = false } = {}) {
+  const r = reports.get(reportId);
+  const cur = r && issues.get(r.issue_id);
+  if (!cur) return [];
+  const docs = issues.forMatching(cur.guild_id, cur.kind, r.id).filter((d) => d.id !== cur.id);
+  if (!docs.length) return [];
+  const list = issues.list(cur.guild_id).filter((it) => it.kind === cur.kind && it.id !== cur.id);
+  const meaning = await issueMeaning(cur.guild_id, r.text, meaningDocs(list, docs));
+  const words = new Map(rankSimilar(r.text, docs).map((x) => [x.id, x]));
+  return list.map((it) => {
+    const w = words.get(it.id);
+    const byWords = w?.shared && w.score >= SUGGEST_MIN ? w.score : 0;
+    const cos = meaning.get(it.id) ?? 0;
+    return { ...it, likeness: Math.max(byWords, cos >= MEANING_MIN ? cos - MEANING_MIN + SUGGEST_MIN : 0) }; // both scales start at "just worth showing"
+  }).filter((it) => all || it.likeness > 0).sort((a, b) => b.likeness - a.likeness || b.updated_at - a.updated_at).slice(0, limit);
+}
+const meaningDocs = (list, docs) => {
+  const texts = new Map(docs.map((d) => [d.id, d.parts ?? [d.text]]));
+  return [...list].sort((a, b) => b.id - a.id).map((it) => ({ id: it.id, title: it.title, texts: texts.get(it.id) ?? [] }));
+};
+/** Work out the meaning of every issue once after a start, so the first report doesn't have to wait for it. */
+export const warmIssues = (guildId) => issueMeaning(guildId, 'warm up', meaningDocs(issues.list(guildId), issues.forMatching(guildId)));
+const SUGGEST_MIN = 0.1;
+// Lower than for help articles, because the player decides: on 29 reworded reports the right issue was offered 26 times (words alone: 17), at 0.6 needless suggestions per new problem.
+const MEANING_MIN = 0.3;
+
+/** If this very report had reopened a "fixed" issue, taking it out means the issue should be fixed again. */
+function undoReopen(old, userId) {
+  const lastEvent = events.forIssue(old.id, 1)[0];
+  if (lastEvent?.kind !== 'reopened' || lastEvent.actor_id !== userId || issues.get(old.id).status !== 'new') return;
+  issues.setStatus(old.id, 'fixed', null, old.fixed_version);
+  events.add(old.id, 'status', null, 'Back to Fixed – the report that reopened it turned out to be a different problem');
+}
+
+/** Put a report on issue `to`. Reopens `to` when it was fixed, and removes the old issue when this was its only report. */
+function relocate(r, cur, to, actorId, detail) {
+  const fromDeleted = reports.stats(cur.id).total === 1;
+  reports.move(r.id, to.id);
+  evidence.moveReport(r.id, to.id);
+  const reopened = to.status === 'fixed';
+  if (reopened) {
+    issues.setStatus(to.id, 'new', null);
+    events.add(to.id, 'reopened', r.user_id, to.fixed_version ? `was fixed in ${to.fixed_version}` : null);
+  } else issues.touch(to.id);
+  events.add(to.id, 'rematched', actorId, detail);
+  if (fromDeleted) issues.delete(cur.id);
+  return { fromDeleted, reopened };
+}
+
+/**
+ * The player says their report is the same problem as another issue. Returns { action: 'moved' | 'same' | 'locked', from, to, fromDeleted, reopened }
+ * or null when that issue can't be picked. 'locked': developers already worked on this issue and this is its only report, so only they may merge it.
+ */
+export function joinIssue(reportId, toId) {
+  const r = reports.get(reportId);
+  const cur = r && issues.get(r.issue_id);
+  const to = issues.get(toId);
+  if (!cur || !to || to.guild_id !== cur.guild_id || to.kind !== cur.kind) return null;
+  if (to.id === cur.id) return { action: 'same', from: cur, to };
+  const only = reports.stats(cur.id).total === 1;
+  if (only && (cur.status !== 'new' || cur.owner_id || cur.dev_note)) return { action: 'locked', from: cur, to };
+  if (only) watchers.moveAll(cur.id, to.id);
+  const done = relocate(r, cur, to, r.user_id, `report #${r.id} moved here from #${cur.id} – the player said it's the same problem`);
+  if (!done.fromDeleted) undoReopen(cur, r.user_id);
+  return { action: 'moved', from: cur, to: issues.get(to.id), ...done };
 }
 
 /** Undo an auto-match: move one report into its own new issue. */
@@ -84,12 +155,7 @@ export function splitReport(reportId) {
   evidence.moveReport(r.id, id);
   decisions.keepSeparate(old.guild_id, old.id, id); // the reporter said these are different problems: never suggest merging them back
   const emptied = reports.stats(old.id).total === 0;
-  // If this very report had reopened a "fixed" issue, taking it out means the issue should be fixed again.
-  const lastEvent = events.forIssue(old.id, 1)[0];
-  if (!emptied && lastEvent?.kind === 'reopened' && lastEvent.actor_id === r.user_id && issues.get(old.id).status === 'new') {
-    issues.setStatus(old.id, 'fixed', null, old.fixed_version);
-    events.add(old.id, 'status', null, 'Back to Fixed – the report that reopened it turned out to be a different problem');
-  }
+  if (!emptied) undoReopen(old, r.user_id);
   if (emptied) issues.delete(old.id);
   return { fresh: issues.get(id), old: emptied ? null : issues.get(old.id), emptiedIssue: emptied ? old : null };
 }
@@ -108,7 +174,7 @@ export function rematchReport(reportId, actorId, threshold = MATCH_THRESHOLD) {
   const devTouched = cur.status !== 'new' || !!cur.owner_id || !!cur.dev_note;
   // The issue's text without this report (and, if it's the issue's only report, without the issue itself) –
   // and never an issue someone already decided is a different problem (a "make it a separate issue" choice).
-  const docs = issues.withTextExcluding(cur.guild_id, r.id, cur.kind)
+  const docs = issues.forMatching(cur.guild_id, cur.kind, r.id)
     .filter((d) => !(only && d.id === cur.id))
     .filter((d) => d.id === cur.id || !decisions.has(cur.guild_id, cur.id, d.id));
   const best = rankSimilar(`${r.text} ${r.platform ?? ''}`, docs)[0];
@@ -129,17 +195,7 @@ export function rematchReport(reportId, actorId, threshold = MATCH_THRESHOLD) {
     return { action: 'same', from: cur, to: cur, score };
   }
 
-  reports.move(r.id, to.id);
-  evidence.moveReport(r.id, to.id);
-  let reopened = false;
-  if (action === 'moved' && to.status === 'fixed') {
-    issues.setStatus(to.id, 'new', null);
-    events.add(to.id, 'reopened', r.user_id, to.fixed_version ? `was fixed in ${to.fixed_version}` : null);
-    reopened = true;
-  } else issues.touch(to.id);
-  events.add(to.id, 'rematched', actorId, `report #${r.id} ${action === 'moved' ? `moved here from #${cur.id}` : `split from #${cur.id}`}`);
-  const fromDeleted = only;
-  if (fromDeleted) issues.delete(cur.id);
+  const { fromDeleted, reopened } = relocate(r, cur, to, actorId, `report #${r.id} ${action === 'moved' ? `moved here from #${cur.id}` : `split from #${cur.id}`}`);
   return { action, from: cur, to: issues.get(to.id), fromDeleted, reopened, score };
 }
 
