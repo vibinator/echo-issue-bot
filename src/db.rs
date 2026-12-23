@@ -49,6 +49,12 @@ fn open() -> Connection {
         let have = db.prepare(&format!("SELECT 1 FROM pragma_table_info('{t}') WHERE name = '{col}'")).unwrap().exists([]).unwrap();
         if !have { run(&format!("ALTER TABLE {t} ADD COLUMN {col} {ddl}")); }
     }
+    // How many times it was reopened since the developers' reply (new in 2.0.1).
+    if !db.prepare("SELECT 1 FROM pragma_table_info('issues') WHERE name = 'note_old'").unwrap().exists([]).unwrap() {
+        run("ALTER TABLE issues ADD COLUMN note_old INTEGER NOT NULL DEFAULT 0;
+            UPDATE issues SET note_old = 1 WHERE dev_note IS NOT NULL AND status IN ('new', 'in_progress')
+                AND COALESCE(dev_replied_at, 0) < (SELECT MAX(created_at) FROM events WHERE issue_id = issues.id AND kind = 'reopened')");
+    }
     run("UPDATE user_prefs SET display_name = NULL WHERE display_name IS NOT NULL");
     let seen = db.prepare("SELECT id FROM issues WHERE status = 'seen'").unwrap().query_map([], |r| r.get(0)).unwrap().flatten().collect();
     let _ = WAS_SEEN.set(seen);
@@ -88,7 +94,7 @@ macro_rules! rows {
 type S = String; type O<T> = Option<T>;
 rows! {
     IssueRow { id: i64, guild_id: S, title: S, category: S, status: S, dev_note: O<S>, handled_by: O<S>, channel_id: O<S>, message_id: O<S>, created_at: i64, updated_at: i64,
-        priority: S, owner_id: O<S>, fixed_version: O<S>, fixed_at: O<i64>, thread_id: O<S>, talk_thread_id: O<S>, talk_history: bool, kind: S, article_id: O<i64>, dev_replied_at: O<i64>, reporters: i64 }
+        priority: S, owner_id: O<S>, fixed_version: O<S>, fixed_at: O<i64>, thread_id: O<S>, talk_thread_id: O<S>, talk_history: bool, kind: S, article_id: O<i64>, dev_replied_at: O<i64>, note_old: i64, reporters: i64 }
     Report { id: i64, issue_id: i64, user_id: S, text: S, platform: O<S>, version: O<S>, created_at: i64, edited_at: O<i64>, area: O<S> }
     Evidence { id: i64, issue_id: i64, report_id: O<i64>, user_id: S, kind: S, name: S, url: S, channel_id: O<S>, message_id: O<S>, path: O<S>, ocr_text: O<S> }
     Article { id: i64, guild_id: S, title: S, symptoms: S, phrases: O<S>, body: S, link: O<S>, enabled: bool, draft: bool, source_issue_id: O<i64>, created_by: O<S>, created_at: i64, updated_at: i64 }
@@ -100,6 +106,10 @@ rows! {
     Stat { article_id: S, shown: i64, helped: i64, denied: i64, filed: i64 }
 }
 pub type Issue = IssueRow;
+impl Issue {
+    /// The developers' reply, unless it is from before the issue was reopened: players have just said that it didn't help.
+    pub fn note(&self) -> Option<&str> { self.dev_note.as_deref().filter(|_| self.note_old == 0) }
+}
 
 /// Text of an issue for matching: everything together, and (with more than one report) each report by itself.
 #[derive(Clone, Debug, Default)]
@@ -151,15 +161,18 @@ pub mod issues {
         out
     }
     pub fn set_status(id: i64, status: &str, user: Option<&str>, version: Option<&str>, by_dev: bool) {
-        run("UPDATE issues SET status = ?1, handled_by = COALESCE(?2, handled_by), updated_at = ?3, dev_replied_at = CASE WHEN ?4 THEN ?3 ELSE dev_replied_at END WHERE id = ?5", params![status, user, now(), by_dev, id]);
+        run("UPDATE issues SET status = ?1, handled_by = COALESCE(?2, handled_by), updated_at = ?3, dev_replied_at = CASE WHEN ?4 THEN ?3 ELSE dev_replied_at END,
+            note_old = note_old + (dev_note IS NOT NULL AND status = 'fixed' AND ?1 IN ('new', 'in_progress')) WHERE id = ?5", params![status, user, now(), by_dev, id]);
         if status == "fixed" { run("UPDATE issues SET fixed_at = ?, fixed_version = COALESCE(?, fixed_version) WHERE id = ?", params![now(), version.filter(|v| !v.is_empty()), id]); }
     }
     pub fn set_priority(id: i64, p: &str, user: &str) { run("UPDATE issues SET priority = ?, handled_by = ?, updated_at = ? WHERE id = ?", params![p, user, now(), id]); }
     pub fn set_article(id: i64, a: Option<i64>) { run("UPDATE issues SET article_id = ?, updated_at = ? WHERE id = ?", params![a, now(), id]); }
     pub fn set_owner(id: i64, o: Option<&str>) { run("UPDATE issues SET owner_id = ?, updated_at = ? WHERE id = ?", params![o, now(), id]); }
     pub fn set_note(id: i64, note: Option<&str>, user: Option<&str>) {
-        run("UPDATE issues SET dev_note = ?1, handled_by = ?2, updated_at = ?3, dev_replied_at = CASE WHEN ?1 IS NULL THEN dev_replied_at ELSE ?3 END WHERE id = ?4", params![note, user, now(), id]);
+        run("UPDATE issues SET dev_note = ?1, handled_by = ?2, updated_at = ?3, note_old = 0, dev_replied_at = CASE WHEN ?1 IS NULL THEN dev_replied_at ELSE ?3 END WHERE id = ?4", params![note, user, now(), id]);
     }
+    /// The reopening was a mistake.
+    pub fn note_back(id: i64) { run("UPDATE issues SET note_old = MAX(note_old - 1, 0) WHERE id = ?", [id]); }
     /// Open issues where a player wrote after the developers' last reply.
     pub fn follow_ups(guild: &str) -> Vec<i64> {
         ids("SELECT i.id FROM issues i WHERE i.guild_id = ? AND i.status IN ('in_progress', 'cannot_reproduce') AND i.dev_replied_at IS NOT NULL

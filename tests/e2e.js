@@ -663,9 +663,21 @@ console.log('8. developer workflow');
   check(db.issues.get(aliceIssueId).status === 'fixed' && !db.reports.forIssue(aliceIssueId).some((x) => x.user_id === 'carol'), 'nothing is filed until the player chooses');
   const sent = await press(carol, reopen.screen, `fxsend:${aliceIssueId}`);
   check(db.issues.get(aliceIssueId).status === 'new', 'choosing Still happening files the report and reopens the fixed issue');
+  const asPlayer = () => textOf(cardOf(aliceIssueId, { dev: false, report: true, article: false, userId: 'bob' }).payload); const asDev = () => textOf(cardOf(aliceIssueId, { dev: true, report: true, article: true, userId: 'dev' }).payload);
+  check(has(reopen.out.payload, /Note from the developers/) && !has(sent.out.payload, /Note from the developers/), 'the reply is shown while the issue is fixed, and no longer once it is reopened');
+  check(!/new installer/.test(asPlayer()) && !/new installer/.test(textOf(cardOf(aliceIssueId).payload)) && /Old note/.test(asDev()) && /new installer/.test(asDev()), 'on the card only developers still see it, marked as old');
+  check(!has((await press(alice, panelScreen, 'mine')).out.payload, /new installer/) && !JSON.stringify((await press(dev, cardScreen(), `note:${aliceIssueId}`)).out.modal ?? {}).includes('new installer'), 'nor in My issues or in the form for a new reply');
   const carolReport = db.reports.forIssue(aliceIssueId).find((x) => x.user_id === 'carol');
   const undo = await press(carol, sent.screen, `split:${carolReport.id}`);
   check(db.issues.get(aliceIssueId).status === 'fixed', 'separating that report puts the issue back to Fixed');
+  check(/new installer/.test(asPlayer()) && !/Old note/.test(asDev()), 'and the reply is shown again');
+  // reopened for real: "fixed" again doesn't repeat the old reply, and the same words sent again count as a new one
+  await press(dev, cardScreen(), `stbtn:${aliceIssueId}:in_progress`); await ui.threadWorkDone();
+  check(db.issues.get(aliceIssueId).status === 'in_progress' && !/new installer/.test(asPlayer()), 'a developer reopening it has the same effect');
+  sim.dms.length = 0; await submit(dev, cardScreen(), `note:${aliceIssueId}`, { text: 'Fixed in the new installer' }); await ui.threadWorkDone();
+  check(/new installer/.test(asPlayer()) && sim.dms.some((d) => d.to === 'alice' && /new installer/.test(d.content)), 'the same reply sent again is shown and sent');
+  await press(dev, cardScreen(), `stbtn:${aliceIssueId}:new`); await submit(dev, cardScreen(), `fixed:${aliceIssueId}`, { version: '0.13.20', text: 'Fixed in the new installer' }); await ui.threadWorkDone();
+  check(db.issues.get(aliceIssueId).status === 'fixed' && /new installer/.test(asPlayer()), 'a reply written while it was open stays when the issue is fixed');
   db.settings.update('G', { cooldown_sec: 60 });
 }
 

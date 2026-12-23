@@ -141,6 +141,7 @@ fn undo_reopen(old: &Issue, user: &str) {
     let last = events::for_issue(old.id, 1).pop();
     if !last.is_some_and(|e| e.kind == "reopened" && e.actor_id.as_deref() == Some(user)) || issues::get(old.id).is_none_or(|i| i.status != "new") { return; }
     issues::set_status(old.id, "fixed", None, old.fixed_version.as_deref(), false);
+    issues::note_back(old.id);
     events::add(old.id, "status", None, Some("Back to Fixed – the report that reopened it turned out to be a different problem"));
 }
 /// Returns (the old issue was removed, `to` was reopened).
@@ -394,7 +395,7 @@ pub async fn post_history(id: i64) -> bool {
         lines.push(format!("**{}** {who} {}{}\n> {}", if n == 0 { "First reporter" } else { "Report" }, when(r.created_at), about(r.platform.as_deref(), r.version.as_deref()), trunc(&squash(&r.text), 600)));
     }
     if let Some(o) = &it.owner_id { lines.push(format!("🙌 Owner: <@{o}>")); }
-    if let Some(n) = &it.dev_note { lines.push(format!("💬 **Developer note:** {}", trunc(n, 600))); }
+    if let Some(n) = &it.dev_note { lines.push(format!("💬 **Developer note{}:** {}", if it.note().is_none() { " from before it was reopened" } else { "" }, trunc(n, 600))); }
     let ev = events::for_issue(id, 15);
     if !ev.is_empty() { lines.push(format!("**Activity**\n{}", ev.iter().rev().map(|e| format!("{} {}{}", when(e.created_at), e.kind, e.detail.as_ref().map(|d| format!(": {}", trunc(d, 120))).unwrap_or_default())).collect::<Vec<_>>().join("\n"))); }
     let mut parts = vec![String::new()];

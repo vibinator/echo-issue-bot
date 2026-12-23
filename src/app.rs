@@ -267,7 +267,7 @@ async fn submit(i: &Click, d: Draft_) -> R {
     // It was put on an issue that already exists: say so, and offer to take it out again.
     let st = status(&it.status);
     let mut fields = vec![field("How alike", format!("About **{alike_pct}%**"), true), field("Status", format!("{} {}", st.emoji, st.label), true), field("Players affected", reports::stats(id).1.to_string(), true)];
-    if let Some(n) = &it.dev_note { fields.push(field("💬 Note from the developers", trunc(n, 1000), false)); }
+    if let Some(n) = it.note() { fields.push(field("💬 Note from the developers", trunc(n, 1000), false)); }
     let mut embeds = vec![json!({ "color": 0xf39c12, "title": trunc(&format!("🔗 Similar issue found: #{id} · {}", it.title), 256), "description": "Your report looked like this issue that someone already reported, so it was **added to it** instead of creating a duplicate.", "fields": fields })];
     embeds.append(&mut hints);
     let mut rows = vec![row(vec![see(id), btn_in(RED, format!("split:{}", f.report), "Make it a separate issue", "↩️")])];
@@ -460,7 +460,7 @@ fn news(status: &str, t: &str) -> Option<String> {
 }
 fn news_of(it: &Issue) -> Option<String> {
     let n = news(&it.status, &format!("#{} – {}", it.id, trunc(&it.title, 120)))?;
-    Some(format!("{n}{}{}", it.fixed_version.as_ref().filter(|_| it.status == "fixed").map(|v| format!("\nUpdate to version `{v}` (or newer) to get the fix.")).unwrap_or_default(), it.dev_note.as_ref().map(|n| format!("\n{}", quote(n))).unwrap_or_default()))
+    Some(format!("{n}{}{}", it.fixed_version.as_ref().filter(|_| it.status == "fixed").map(|v| format!("\nUpdate to version `{v}` (or newer) to get the fix.")).unwrap_or_default(), it.note().map(|n| format!("\n{}", quote(n))).unwrap_or_default()))
 }
 /// From a click the thread work waits for the answer; from Trello it starts right away.
 fn then(i: Option<&Click>, id: i64, work: impl Future<Output = ()> + 'static) { match i { Some(i) => i.later(id, work), None => queue_work(id, work) } }
@@ -514,7 +514,7 @@ pub async fn trello_title(it: &Issue, title: &str) {
 pub async fn trello_reply(it: &Issue, t: &str) -> String {
     #[cfg(feature = "testing")]
     if let Some(v) = crate::testing::hook(json!(["reply", it.id, t])).await { return v.as_str().unwrap_or_default().into(); }
-    if it.dev_note.as_deref() == Some(t) { return "ℹ️ This is already the current reply, so nobody was messaged again.".into(); }
+    if it.note() == Some(t) { return "ℹ️ This is already the current reply, so nobody was messaged again.".into(); }
     issues::set_note(it.id, Some(t), None);
     let Some(new) = issues::get(it.id) else { return "⚠️ Not sent: this issue was just removed.".into() };
     sync_card(it.id).await;
@@ -540,7 +540,7 @@ async fn do_merge(from: &Issue, into: &Issue) {
 /// A fix with a note becomes a draft article, for a person to check.
 async fn propose_article(id: i64, by: Option<String>) {
     let Some(it) = issues::get(id) else { return };
-    let Some(note) = it.dev_note.as_deref().map(str::trim).filter(|n| !n.is_empty()) else { return };
+    let Some(note) = it.note().map(str::trim).filter(|n| !n.is_empty()) else { return };
     if articles::for_issue(id).is_some() { return; }
     let mut l = vec![it.title.clone()];
     l.extend(reports::for_issue(id).iter().take(3).map(|r| trunc(&squash(&r.text), 200)));
@@ -893,7 +893,7 @@ async fn answer(i: &Click) -> R {
             let it = load(i, i.num(1)).await?;
             i.defer_reply().await?;
             let t = i.field("text");
-            let new = !t.is_empty() && it.dev_note.as_ref() != Some(&t);
+            let new = !t.is_empty() && it.note() != Some(t.as_str());
             if new || t.is_empty() { issues::set_note(it.id, Some(t.as_str()).filter(|t| !t.is_empty()), Some(&i.user)); sync_card(it.id).await; }
             if new && let Some(x) = issues::get(it.id) { // a note is an answer: tell the players
                 let (n, say) = (it.id, format!("💬 <@{}> left a note (players were messaged): {}", i.user, trunc(&t, 900)));

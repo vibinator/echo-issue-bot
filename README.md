@@ -57,6 +57,8 @@ Copies **game bugs** to a Trello board; **install issues are never sent**. It wo
 
 **Replying to players** (every card explains this at the top): write a comment on the card that starts with `!reply`, for example `!reply This is fixed in the next update`. Within about a minute the bot messages everyone who reported or follows the bug, shows the reply on the issue in Discord, and answers with a comment saying how many players got it. Up to 900 characters; each comment is sent once, and editing it later sends nothing. Other comments stay between developers.
 
+**A reply belongs to the time it was written.** When a fixed issue is reopened, players no longer see the reply from before (developers still do, marked as old) until you write a new one.
+
 **Players can answer.** That message has two buttons. **Reply** sends up to 500 characters back: it appears as a comment on the card, in the issue's developer thread and on the issue card (developers only). **It's solved – close it** marks the bug Fixed and moves the card to Done, but only for the only player who reported it; if others reported it too, it says *solved for me* and the bug stays open. Move the card back to **Discord Logged Bugs** to reopen a bug a player closed.
 
 **Anyone who can comment on the board can do this.**

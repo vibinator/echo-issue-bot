@@ -60,7 +60,8 @@ pub fn issue_card(it: &Issue, back: Option<&str>, viewer: Option<&Viewer>) -> Va
     if let Some(a) = it.article_id.and_then(articles::get).filter(|a| !a.draft && a.enabled) {
         fields.push(field("📚 Knowledge article", trunc(&format!("**{}**\n{}{}", trunc(&a.title, 100), trunc(&a.body, 500), a.link.map(|l| format!("\n🔗 {l}")).unwrap_or_default()), 1024), false));
     }
-    if let Some(n) = &it.dev_note { fields.push(field("💬 Note from the developers", trunc(n, 1024), false)); }
+    if let Some(n) = it.note() { fields.push(field("💬 Note from the developers", trunc(n, 1024), false)); }
+    else if viewer.is_some_and(|v| v.dev) && let Some(n) = &it.dev_note { fields.push(field("💬 Old note, from before this was reopened (players don't see it any more)", trunc(n, 1024), false)); }
     if viewer.is_some_and(|v| v.dev) && let Some(a) = replies::latest(it.id).filter(|a| !a.text.is_empty()) { // written to the developers, so other players don't see it
         fields.push(field("↩️ Latest answer from a player", trunc(&format!("{}: {}", person(&a.user_id, &it.guild_id), a.text), 1024), false));
     }

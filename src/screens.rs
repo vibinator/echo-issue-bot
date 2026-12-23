@@ -63,10 +63,10 @@ pub fn edit_form(r: &Report) -> Value {
     modal(format!("edit:{}", r.id), format!("Edit your report · #{}", r.issue_id), vec![ask("text", "What went wrong?", "", Box_ { max: 1000, required: true, min: 15, value: &r.text, ..LONG }), plain(platform_box(&v(&r.platform))), plain(version_box(&v(&r.version))), links_box(), files_box()])
 }
 pub fn evidence_form(r: &Report) -> Value { modal(format!("addevr:{}", r.id), "Add screenshots, logs or video", vec![links_box(), files_box()]) }
-pub fn note_form(it: &Issue) -> Value { modal(format!("note:{}", it.id), format!("Send Response to Requester · #{}", it.id), vec![input("text", "Response to requester (empty = remove)", Box_ { max: 900, value: it.dev_note.as_deref().unwrap_or(""), placeholder: "Shown on the issue, and sent as a message to everyone who reported or follows it.", ..LONG })]) }
+pub fn note_form(it: &Issue) -> Value { modal(format!("note:{}", it.id), format!("Send Response to Requester · #{}", it.id), vec![input("text", "Response to requester (empty = remove)", Box_ { max: 900, value: it.note().unwrap_or(""), placeholder: "Shown on the issue, and sent as a message to everyone who reported or follows it.", ..LONG })]) }
 pub fn fixed_form(it: &Issue) -> Value {
     modal(format!("fixed:{}", it.id), format!("Mark fixed · #{}", it.id), vec![input("version", "Fixed in version (optional)", Box_ { max: 40, placeholder: "e.g. 0.13.15", value: it.fixed_version.as_deref().unwrap_or(""), ..SHORT }),
-        input("text", "Response to requester (optional)", Box_ { max: 900, value: it.dev_note.as_deref().unwrap_or(""), placeholder: "Shown on the issue and sent to everyone who reported or follows it.", ..LONG })])
+        input("text", "Response to requester (optional)", Box_ { max: 900, value: it.note().unwrap_or(""), placeholder: "Shown on the issue and sent to everyone who reported or follows it.", ..LONG })])
 }
 pub fn title_form(it: &Issue) -> Value {
     let mut c = vec![ask("title", "Title", "What players see in Known issues and on the board – say what goes wrong.", Box_ { max: 150, required: true, min: 5, value: &it.title, ..SHORT })];
@@ -85,7 +85,7 @@ pub fn install_help() -> Value {
 pub fn already_fixed(it: &Issue) -> Value {
     let v = it.fixed_version.as_deref();
     let mut f = vec![field("Fixed in", v.map_or("The next update".into(), |v| format!("`{v}` (or newer)")), true)];
-    if let Some(n) = &it.dev_note { f.push(field("💬 Note from the developers", trunc(n, 1000), false)); }
+    if let Some(n) = it.note() { f.push(field("💬 Note from the developers", trunc(n, 1000), false)); }
     screen(format!("✅ **This looks like a problem that has already been fixed.**\n{}\nYour report has **not** been sent yet.", v.map_or("Check if it still happens after the next update.".into(), |v| format!("Update to version `{v}` (or newer) and check if it still happens."))),
         vec![json!({ "color": 0x2ecc71, "title": trunc(&format!("✅ Already fixed: #{} · {}", it.id, it.title), 256), "fields": f })],
         vec![row(vec![btn_in(GREEN, format!("fxok:{}", it.id), "That fixed it", "🎉"), btn(format!("fxsend:{}", it.id), "Still happening – send my report", "📝")])])
@@ -111,7 +111,7 @@ pub fn same_pick(r: &Report, l: &[Issue]) -> Value {
 /// What the picked issue is about, before anything is moved.
 pub fn same_preview(r: &Report, it: &Issue) -> Value {
     let mut f = vec![field("Status", status_line(it), true), field("Players affected", reports::stats(it.id).1.to_string(), true)];
-    if let Some(n) = &it.dev_note { f.push(field("💬 Note from the developers", trunc(n, 1000), false)); }
+    if let Some(n) = it.note() { f.push(field("💬 Note from the developers", trunc(n, 1000), false)); }
     let mut e = json!({ "color": status(&it.status).color, "title": trunc(&format!("#{} · {}", it.id, it.title), 256), "fields": f });
     if let Some(x) = reports::earliest(it.id).filter(|x| !x.text.is_empty()) { e["description"] = json!(trunc(&x.text, 1000)); }
     screen(format!("**Is this the same problem as yours?** If so, your report is added to it, so the developers see everything in one place.{}", if it.status == "fixed" { "\n⚠️ This one is marked fixed. Say yes only if it still happens to you: that reopens it." } else { "" }), vec![e],
@@ -129,7 +129,7 @@ fn search(g: &str, list: Vec<Issue>, q: &str) -> (Vec<Issue>, bool) {
     let ql = q.to_lowercase();
     let words: Vec<&str> = ql.split_whitespace().collect();
     let has = |i: &Issue, w: &str| if re!(r"^#\d+$").is_match(w) { w == format!("#{}", i.id) } else {
-        format!("#{} {} {} {} ", i.id, i.title, i.category, i.dev_note.as_deref().unwrap_or("")).to_lowercase().contains(w) || texts.get(&i.id).is_some_and(|t| t.contains(w))
+        format!("#{} {} {} {} ", i.id, i.title, i.category, i.note().unwrap_or("")).to_lowercase().contains(w) || texts.get(&i.id).is_some_and(|t| t.contains(w))
     };
     let exact: Vec<Issue> = list.iter().filter(|i| words.iter().all(|w| has(i, w))).cloned().collect();
     if !exact.is_empty() { return (exact, false); }
@@ -201,7 +201,7 @@ pub fn track(i: &Click, it: &Issue) -> Value {
         let meta: String = [&r.platform, &r.version].into_iter().flatten().map(|x| format!(" · {x}")).collect();
         f.push(field(format!("Your report{}{meta}{}", if r.edited_at.is_some() { " (edited)" } else { "" }, if files > 0 { format!(" · 📎 {files}") } else { String::new() }), trunc(&r.text, 1000), false));
     }
-    if let Some(n) = &it.dev_note { f.push(field("💬 Note from the developers", trunc(n, 1024), false)); }
+    if let Some(n) = it.note() { f.push(field("💬 Note from the developers", trunc(n, 1024), false)); }
     f.push(field("📜 Timeline", timeline(it.id, false, 8), false));
     let mut rows = vec![];
     let mut nav = vec![btn("mine:back", "Back", "⬅️")];
