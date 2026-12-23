@@ -2,6 +2,7 @@
 process.env.EMBEDDINGS = 'off';
 const at = await Promise.all([import('node:fs'), import('node:os'), import('node:path')]);
 process.env.DB_PATH = at[2].join(at[0].mkdtempSync(at[2].join(at[1].tmpdir(), 'evr-trello-')), 'issues.db'); // shared with the program
+process.env.EVIDENCE_DIR = at[2].join(at[2].dirname(process.env.DB_PATH), 'evidence');
 for (const k of Object.keys(process.env)) if (k.startsWith('TRELLO_') || k === 'GUILD_ID') delete process.env[k];
 const assert = (await import('node:assert/strict')).default;
 const { db, issues, prefs, replies, reports, settings, events, evidence, trelloCards } = await import('./db.js');
@@ -14,7 +15,7 @@ const board = {
   labels: ['Servers', 'Backend', 'Client', 'Website'].map((name) => ({ id: `B-${name}`, name })),
   cards: ['BACKEND', 'CLIENT', 'SERVER', 'WEBSITE'].map((n, i) => ({ id: `S-${n}`, name: `━━ ${n} BUGS ━━`, desc: '', idList: 'L-Discord Logged Bugs', idLabels: [], pos: (i + 1) * 1000, closed: false })),
 };
-let calls = []; let failWith = 0; let failComments = false; let n = 0; let activity = null; let refuse = null;
+let calls = []; let failWith = 0; let failComments = false; let n = 0; let activity = null; let refuse = null; let refuseImage = null; let images = 0;
 const comments = []; let clock = Date.parse('2026-01-01');
 const comment = (cardId, text) => comments.push({ date: new Date(clock += 1000).toISOString(), data: { text, card: { id: cardId } } });
 const place = (pos, idList) => {
@@ -39,6 +40,12 @@ globalThis.fetch = async (url, { method, headers, body }) => {
     return reply(200, comments.filter((a) => Date.parse(a.date) >= since).reverse().slice(0, +u.searchParams.get('limit')));
   }
   if (method === 'POST' && p.endsWith('/actions/comments')) { assert.ok(u.search.length < 6000); comment(p.split('/')[2], u.searchParams.get('text')); return reply(200, {}); }
+  if (p.includes('/attachments')) {
+    const c = board.cards.find((x) => x.id === p.split('/')[2]); if (!c) return reply(404); c.images ??= [];
+    if (method === 'DELETE') { const k = c.images.findIndex((x) => x.id === p.split('/')[4]); if (k < 0) return reply(404); c.images.splice(k, 1); return reply(200, {}); }
+    if (refuseImage) return reply(refuseImage);
+    c.images.push({ id: `A${++images}`, ...data }); return reply(200, { id: `A${images}` });
+  }
   if (method === 'POST') { const c = { id: `C${++n}`, closed: false, ...data, pos: place(data.pos, data.idList) }; board.cards.push(c); return reply(200, c); }
   const c = board.cards.find((x) => x.id === p.split('/')[2]);
   if (!c) return reply(404);
@@ -287,6 +294,45 @@ assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username
   Date.now = real; console.error = error; console.log = log;
 }
 
+// ---------- images players attach ----------
+{
+  const { mkdirSync, writeFileSync } = at[0]; const { join } = at[2];
+  const image = (it, report, user, name, mark = '') => {
+    mkdirSync(join(process.env.EVIDENCE_DIR, String(report)), { recursive: true }); writeFileSync(join(process.env.EVIDENCE_DIR, String(report), name), `bytes of ${name}`);
+    db.prepare("INSERT INTO evidence (issue_id, report_id, user_id, kind, name, url, path, created_at, trello) VALUES (?, ?, ?, 'image', ?, '', ?, 1, ?)").run(it.id, report, user, name, `${report}/${name}`, mark);
+  };
+  const on = (it) => (cardOf(it).images ?? []).map((x) => x.name).join(); const uploads = () => calls.filter((c) => c.method === 'POST' && c.p.endsWith('/attachments')).length;
+  const a = file('u70', 'The grappling hook points the wrong way in my left hand'); const [ra] = reports.forIssue(a.id);
+  await syncTrello(); image(a, ra.id, 'u70', 'hook.png'); image(a, ra.id, 'u70', 'before.png', null);
+  evidence.add({ issue_id: a.id, report_id: ra.id, user_id: 'u70', kind: 'log', name: 'game.log', url: '' });
+  calls = []; await syncTrello();
+  assert.equal(on(a), 'hook.png', 'the image is on the card; a log file and an image from before this existed are not');
+  assert.deepEqual(cardOf(a).images[0].file, { name: 'hook.png', type: 'image/png', data: 'bytes of hook.png' }, 'whole, and as the right kind of file');
+  assert.match(cardOf(a).desc, /1 image \(under Attachments\) · 2 other attachments \(open it in Discord\)/);
+  calls = []; await syncTrello(); assert.equal(uploads(), 0, 'once');
+
+  // two reports; one of them turns out to be a different bug: its image goes along
+  const second = reports.add(a.id, 'u71', 'Mine points down as well', null, null); image(a, second, 'u71', 'down.jpg'); await syncTrello(); assert.equal(on(a), 'hook.png,down.jpg');
+  const b = file('u72', 'Boosters stay lit after the round is over'); await syncTrello();
+  db.prepare('UPDATE reports SET issue_id = ? WHERE id = ?').run(b.id, second); db.prepare('UPDATE evidence SET issue_id = ? WHERE report_id = ?').run(b.id, second); await syncTrello();
+  assert.equal(on(a), 'hook.png', 'taken off the old card'); assert.equal(on(b), 'down.jpg', 'and put on the new one'); assert.equal(cardOf(b).images[0].file.type, 'image/jpeg');
+
+  // withdrawn: the card is replaced, without that image but with the others
+  const third = reports.add(b.id, 'u73', 'Same with the boosters here', null, null); image(b, third, 'u73', 'boost.webp'); await syncTrello(); assert.equal(on(b), 'down.jpg,boost.webp');
+  const was = cardOf(b).id; db.prepare('DELETE FROM evidence WHERE report_id = ?').run(second); reports.delete(second); db.prepare('UPDATE trello_cards SET replace_card = 1 WHERE issue_id = ?').run(b.id); await syncTrello();
+  assert.notEqual(cardOf(b).id, was); assert.equal(on(b), 'boost.webp');
+  // whoever's image is on a card counts as being on it, so erasing their data replaces the card
+  await eraseUser(null, g, 'u73'); await syncTrello(); assert.equal(on(b), '', 'erased: gone from Trello'); assert.ok(!board.cards.some((c) => (c.images ?? []).some((x) => x.name === 'boost.webp')));
+
+  // refused by Trello: said once, not tried again, and nothing else is held up
+  refuseImage = 413; const error = console.error; let said = 0; console.error = (m) => { if (/could not put an image/.test(m)) said++; };
+  image(a, ra.id, 'u70', 'huge.bmp'); await syncTrello(); calls = []; await syncTrello(); await syncTrello(); console.error = error; refuseImage = null;
+  assert.equal(uploads(), 0); assert.equal(said, 1); assert.match(cardOf(a).desc, /1 image \(under Attachments\) · 3 other attachments/);
+  refuseImage = 500; image(a, ra.id, 'u70', 'later.gif'); await assert.rejects(syncTrello(), /500/); refuseImage = null; await syncTrello(); assert.equal(on(a), 'hook.png,later.gif', 'a passing problem is made good later');
+  process.env.TRELLO_IMAGES = 'off'; image(a, ra.id, 'u70', 'off.png'); await syncTrello(); assert.equal(on(a), 'hook.png,later.gif', 'switched off'); delete process.env.TRELLO_IMAGES;
+  db.prepare("UPDATE evidence SET trello = NULL WHERE name = 'off.png'").run();
+}
+
 // a renamed list is reported by name
 board.lists.find((l) => l.name === 'Discord Logged Bugs').name = 'Problems';
 file('u6', 'Haptic feedback on the left controller buzzes forever');
@@ -294,7 +340,8 @@ await assert.rejects(syncTrello(), /no list called "Discord Logged Bugs"/);
 // the privacy screen says so while it is on, and still fits Discord's limit
 const { privacyPayload } = await import('./legal.js');
 const text = () => privacyPayload('123456789012345678', 90).embeds[0].data.description;
-assert.match(text(), /Trello/); assert.ok(!text().includes('or sharing')); assert.ok(text().length <= 4096);
+assert.match(text(), /Trello/); assert.ok(!text().includes('or sharing')); assert.ok(text().length <= 4096); assert.match(text(), /Images you attach/);
+process.env.TRELLO_IMAGES = 'off'; assert.match(text(), /Not attachments or links/); assert.ok(text().length <= 4096); delete process.env.TRELLO_IMAGES;
 delete process.env.TRELLO_TOKEN; assert.ok(!text().includes('Trello') && text().includes('no selling or sharing'));
 
 // updating from a version that had "Seen": those bugs are New, and their cards stay where people put them

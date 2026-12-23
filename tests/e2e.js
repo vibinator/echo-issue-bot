@@ -740,7 +740,12 @@ if (ocr.OCR_ENABLED) { // with OCR switched off there is nothing to read, so the
 
   // nothing readable (or OCR unavailable) → no suggestion, report unaffected
   ocr.setRecognizer(async () => '');
+  check(db.db.prepare('SELECT trello FROM evidence ORDER BY id DESC').get().trello === null, 'without Trello an image is not marked for it');
+  Object.assign(process.env, { TRELLO_KEY: 'k', TRELLO_TOKEN: 't', TRELLO_BOARD_ID: 'b' });
+  check(/also go on their Trello board/.test(JSON.stringify((await press(carol, panelScreen, 'report')).out.modal ?? {})), 'with Trello the form says that images go there');
   const r2 = await submit(carol, panelScreen, 'report:bug', { text: 'weird flicker in the lobby after the update', platform: 'PC', version: '', links: '' }, png);
+  check(db.db.prepare('SELECT trello FROM evidence ORDER BY id DESC').get().trello === '', '…and the image is marked for it');
+  for (const k of ['TRELLO_KEY', 'TRELLO_TOKEN', 'TRELLO_BOARD_ID']) delete process.env[k];
   await new Promise((res) => setTimeout(res, 50));
   check(has(r2.out.payload, /report has been sent|added to/) && !r2.i.responses.some((x) => x.type === 'followUp'), 'a screenshot with no readable text changes nothing');
   ocr.setRecognizer(async () => { throw new Error('engine crashed'); });

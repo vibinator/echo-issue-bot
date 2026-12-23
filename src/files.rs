@@ -113,13 +113,17 @@ pub struct Saved { pub n: usize, pub failed: Vec<(String, String)> }
 pub async fn attach(issue: i64, user: &str, report: i64, links: &[String], files: &[Value]) -> Saved {
     let mut out = Saved::default();
     let already = evidence::for_report(report).len();
-    for l in links.iter().take(MAX_REPORT_FILES.saturating_sub(already)) { evidence::add(issue, report, user, kind_of_link(l), &link_name(l), l, None); out.n += 1; }
+    for l in links.iter().take(MAX_REPORT_FILES.saturating_sub(already)) { evidence::add(issue, report, user, kind_of_link(l), &link_name(l), l, None, false); out.n += 1; }
     let already = already + out.n;
     for (n, f) in files.iter().enumerate() {
         let name = f["filename"].as_str().unwrap_or("file");
         let done = if already + n >= MAX_REPORT_FILES { Err("too many files".into()) } else { save(report, already + n, f).await };
         match done {
-            Ok(rel) => { evidence::add(issue, report, user, kind_of_file(name, f["content_type"].as_str().unwrap_or_default()), name, "", Some(&rel)); out.n += 1; }
+            Ok(rel) => {
+                let kind = kind_of_file(name, f["content_type"].as_str().unwrap_or_default());
+                evidence::add(issue, report, user, kind, name, "", Some(&rel), kind == "image" && crate::trello::images());
+                out.n += 1;
+            }
             Err(why) => out.failed.push((name.into(), why)),
         }
     }

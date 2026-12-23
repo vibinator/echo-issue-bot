@@ -49,8 +49,10 @@ fn open() -> Connection {
         let have = db.prepare(&format!("SELECT 1 FROM pragma_table_info('{t}') WHERE name = '{col}'")).unwrap().exists([]).unwrap();
         if !have { run(&format!("ALTER TABLE {t} ADD COLUMN {col} {ddl}")); }
     }
-    // How many times it was reopened since the developers' reply (new in 2.0.1).
-    if !db.prepare("SELECT 1 FROM pragma_table_info('issues') WHERE name = 'note_old'").unwrap().exists([]).unwrap() {
+    // New in 2.1. Images from before are not marked for Trello: their senders were told that images stay here.
+    let lacks = |t: &str, col: &str| !db.prepare("SELECT 1 FROM pragma_table_info(?) WHERE name = ?").unwrap().exists([t, col]).unwrap();
+    if lacks("evidence", "trello") { run("ALTER TABLE evidence ADD COLUMN trello TEXT"); }
+    if lacks("issues", "note_old") { // how many times it was reopened since the developers' reply
         run("ALTER TABLE issues ADD COLUMN note_old INTEGER NOT NULL DEFAULT 0;
             UPDATE issues SET note_old = 1 WHERE dev_note IS NOT NULL AND status IN ('new', 'in_progress')
                 AND COALESCE(dev_replied_at, 0) < (SELECT MAX(created_at) FROM events WHERE issue_id = issues.id AND kind = 'reopened')");
@@ -96,7 +98,7 @@ rows! {
     IssueRow { id: i64, guild_id: S, title: S, category: S, status: S, dev_note: O<S>, handled_by: O<S>, channel_id: O<S>, message_id: O<S>, created_at: i64, updated_at: i64,
         priority: S, owner_id: O<S>, fixed_version: O<S>, fixed_at: O<i64>, thread_id: O<S>, talk_thread_id: O<S>, talk_history: bool, kind: S, article_id: O<i64>, dev_replied_at: O<i64>, note_old: i64, reporters: i64 }
     Report { id: i64, issue_id: i64, user_id: S, text: S, platform: O<S>, version: O<S>, created_at: i64, edited_at: O<i64>, area: O<S> }
-    Evidence { id: i64, issue_id: i64, report_id: O<i64>, user_id: S, kind: S, name: S, url: S, channel_id: O<S>, message_id: O<S>, path: O<S>, ocr_text: O<S> }
+    Evidence { id: i64, issue_id: i64, report_id: O<i64>, user_id: S, kind: S, name: S, url: S, channel_id: O<S>, message_id: O<S>, path: O<S>, ocr_text: O<S>, trello: O<S> }
     Article { id: i64, guild_id: S, title: S, symptoms: S, phrases: O<S>, body: S, link: O<S>, enabled: bool, draft: bool, source_issue_id: O<i64>, created_by: O<S>, created_at: i64, updated_at: i64 }
     Event { id: i64, kind: S, actor_id: O<S>, detail: O<S>, created_at: i64 }
     Reply { id: i64, issue_id: i64, user_id: S, kind: S, text: S, created_at: i64 }
@@ -235,9 +237,18 @@ pub mod cards {
 }
 pub mod evidence {
     use super::*;
-    pub fn add(issue: i64, report: i64, user: &str, kind: &str, name: &str, url: &str, path: Option<&str>) {
-        run("INSERT INTO evidence (issue_id, report_id, user_id, kind, name, url, path, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", params![issue, report, user, kind, name, url, path, now()]);
+    pub fn add(issue: i64, report: i64, user: &str, kind: &str, name: &str, url: &str, path: Option<&str>, trello: bool) {
+        run("INSERT INTO evidence (issue_id, report_id, user_id, kind, name, url, path, created_at, trello) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", params![issue, report, user, kind, name, url, path, now(), trello.then_some("")]);
     }
+    /// Images that are not on the card of their issue yet, with that card (if there is one). `trello` is None: not meant for Trello,
+    /// "": still to be sent, "card:attachment": where it is, "card:-": Trello didn't take it.
+    pub fn for_trello(guild: &str) -> Vec<(Evidence, Option<String>)> {
+        all("SELECT e.*, c.card_id AS card FROM evidence e JOIN issues i ON i.id = e.issue_id LEFT JOIN trello_cards c ON c.issue_id = e.issue_id AND c.card_id != ''
+            WHERE i.guild_id = ? AND e.trello IS NOT NULL AND e.trello NOT LIKE COALESCE(c.card_id, '') || ':%' ORDER BY e.id", [guild], |r| Ok((Evidence::row(r)?, r.get("card")?)))
+    }
+    pub fn on_trello(id: i64, place: &str) { run("UPDATE evidence SET trello = ? WHERE id = ?", params![place, id]); }
+    /// Their card was deleted: put them on the next one.
+    pub fn again(issue: i64) { run("UPDATE evidence SET trello = '' WHERE issue_id = ? AND trello IS NOT NULL", [issue]); }
     pub fn for_issue(id: i64) -> Vec<Evidence> { all("SELECT * FROM evidence WHERE issue_id = ? ORDER BY report_id, id", [id], Evidence::row) }
     pub fn for_report(id: i64) -> Vec<Evidence> { all("SELECT * FROM evidence WHERE report_id = ?", [id], Evidence::row) }
     pub fn set_ocr(id: i64, t: &str) { run("UPDATE evidence SET ocr_text = ? WHERE id = ?", params![t, id]); }

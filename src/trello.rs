@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 pub fn enabled() -> bool { ["TRELLO_KEY", "TRELLO_TOKEN", "TRELLO_BOARD_ID"].iter().all(|k| env(k).is_some()) }
+/// Images players attach are put on the card as well.
+pub fn images() -> bool { enabled() && env("TRELLO_IMAGES").is_none_or(|v| v.to_lowercase() != "off") }
 fn two_way() -> bool { env("TRELLO_TWO_WAY").is_none_or(|v| v.to_lowercase() != "off") }
 /// Which list a status belongs in; None: the card is archived.
 fn list_for(status: &str) -> Option<String> {
@@ -29,7 +31,7 @@ fn area_for(it: &Issue) -> String {
 /// "━━ CLIENT BUGS ━━" -> "client": the cards that divide a list into sections.
 fn section_of(name: &str) -> Option<String> { re!(r"(?i)^[^0-9A-Za-z_]*(backend|client|server|website)s? bugs[^0-9A-Za-z_]*$").captures(name).map(|c| c[1].to_lowercase()) }
 
-// ---------- what a card says (never attachments, links or developer notes) ----------
+// ---------- what a card says (never links, files other than images, or developer notes) ----------
 const HEAD: &str = "**From the Discord issue tracker**";
 const HOW_TO_REPLY: &str = "💬 **Message the players:** start a comment with `!reply`, for example `!reply This is fixed in the next update`. Other comments stay private to the team.";
 /// Whoever sent the first report ("0": erased at their request).
@@ -60,8 +62,11 @@ fn card_info(it: &Issue, max: usize) -> String {
     if !shown.is_empty() { l.extend([String::new(), "### 📝 What players wrote".into()]); }
     for (n, r) in shown.iter().enumerate() {
         if n > 0 { l.push(String::new()); }
-        let files = evidence::for_report(r.id).len();
-        let about = [r.platform.clone(), r.version.as_ref().map(|v| format!("version / last update: {v}")), (files > 0).then(|| format!("{files} attachment{} (open it in Discord)", s(files as i64)))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let all = evidence::for_report(r.id);
+        let images = all.iter().filter(|e| e.trello.as_ref().is_some_and(|t| !t.ends_with(":-"))).count();
+        let files = all.len() - images;
+        let about = [r.platform.clone(), r.version.as_ref().map(|v| format!("version / last update: {v}")), (images > 0).then(|| format!("{images} image{} (under Attachments)", s(images as i64))),
+            (files > 0).then(|| format!("{files} {}attachment{} (open it in Discord)", if images > 0 { "other " } else { "" }, s(files as i64)))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
         l.push(format!("**{}**{}", if n > 0 { format!("Report {}", n + 1) } else { "First report".into() }, if about.is_empty() { String::new() } else { format!(" · {}", squash(&about)) }));
         l.extend(r.text.replace("\r\n", "\n").split('\n').map(|x| format!("> {x}")));
     }
@@ -89,14 +94,14 @@ pub struct Bad { status: u16, pub msg: String }
 type R<T = ()> = Result<T, Bad>;
 fn bad<T>(m: impl Into<String>) -> R<T> { Err(Bad { status: 0, msg: m.into() }) }
 static API: LazyLock<String> = LazyLock::new(|| env("TRELLO_API").unwrap_or("https://api.trello.com/1".into()));
-async fn call(m: Method, path: &str, body: Option<Value>) -> R<Value> {
+async fn call(m: Method, path: &str, body: Option<Value>) -> R<Value> { send(m, path, 20, |r| match body { Some(b) => r.json(&b), None => r }).await }
+async fn send(m: Method, path: &str, seconds: u64, with: impl FnOnce(reqwest::RequestBuilder) -> reqwest::RequestBuilder) -> R<Value> {
     sleep(env_num("TRELLO_GAP_MS", 150.0) as u64).await; // Trello allows 100 per 10 seconds
     let at = format!("Trello {m} {}", path.split('?').next().unwrap());
     // the token goes in a header, not the address, so it can't end up in a log
-    let mut r = HTTP.request(m, format!("{}{path}", *API)).timeout(std::time::Duration::from_secs(20)).header("Accept", "application/json")
+    let r = HTTP.request(m, format!("{}{path}", *API)).timeout(std::time::Duration::from_secs(seconds)).header("Accept", "application/json")
         .header("Authorization", format!("OAuth oauth_consumer_key=\"{}\", oauth_token=\"{}\"", env("TRELLO_KEY").unwrap_or_default(), env("TRELLO_TOKEN").unwrap_or_default()));
-    if let Some(b) = body { r = r.json(&b); }
-    let res = r.send().await.map_err(|e| Bad { status: 0, msg: format!("{at}: {}", if e.is_timeout() { "no answer in 20 seconds".into() } else { e.without_url().to_string() }) })?;
+    let res = with(r).send().await.map_err(|e| Bad { status: 0, msg: format!("{at}: {}", if e.is_timeout() { format!("no answer in {seconds} seconds") } else { e.without_url().to_string() }) })?;
     let status = res.status().as_u16();
     if status >= 400 {
         let why = match status { 401 => "the key or token was refused", 403 => "the token has no access to it", 404 => "not found", 429 => "too many requests, trying again later", _ => "Trello error" };
@@ -307,6 +312,31 @@ async fn pass_on_answers(guild: &str) -> R<usize> {
     }
     Ok(n)
 }
+/// Players' images, on the card of the issue they belong to now. One that is still on another card (the report was moved) is taken off there.
+async fn pass_on_images(guild: &str) -> R {
+    if !images() { return Ok(()); }
+    let mut n = 0;
+    for (e, card) in evidence::for_trello(guild) {
+        if let Some((old, id)) = e.trello.as_deref().and_then(|t| t.split_once(':')) {
+            if id != "-" && let Err(x) = call(Method::DELETE, &format!("/cards/{old}/attachments/{id}"), None).await && ![400, 404].contains(&x.status) { return Err(x); }
+            evidence::on_trello(e.id, "");
+        }
+        let Some(card) = card else { continue };
+        let Some(data) = crate::files::read(e.path.as_deref().unwrap_or_default()).await else { evidence::on_trello(e.id, &format!("{card}:-")); continue };
+        cards::told(e.issue_id, std::slice::from_ref(&e.user_id)); // so the card goes when they erase their data
+        let mime = match e.name.rsplit('.').next().unwrap_or_default().to_lowercase().as_str() { "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", "bmp" => "image/bmp", _ => "application/octet-stream" };
+        let part = reqwest::multipart::Part::bytes(data).file_name(e.name.clone()).mime_str(mime).expect("a type");
+        let form = reqwest::multipart::Form::new().text("name", trunc(&e.name, 200)).text("mimeType", mime).part("file", part);
+        let place = match send(Method::POST, &format!("/cards/{card}/attachments"), 120, |r| r.multipart(form)).await {
+            Ok(v) => { n += 1; st(&v, "id").to_string() }
+            Err(x) if [400, 404, 413, 415, 422].contains(&x.status) => { eprintln!("Trello: could not put an image on issue #{}: {}", e.issue_id, x.msg); "-".into() } // won't go better next time
+            Err(x) => return Err(x),
+        };
+        evidence::on_trello(e.id, &format!("{card}:{place}"));
+    }
+    if n > 0 { println!("Trello: {n} image{} added.", s(n)); }
+    Ok(())
+}
 /// Pass on comments that start with !reply, each one once: marked as read before it is sent, because twice is worse than having to repeat it.
 async fn read_replies(b: &Board, guild: &str) -> R<usize> {
     let path = format!("/boards/{}/actions?filter=commentCard&limit=1000", b.id);
@@ -365,7 +395,7 @@ pub async fn sync() -> R<[usize; 7]> {
         if stays && !row.replace_card { continue; }
         if stays { carry_over(&row).await?; }
         delete_card(&row).await?;
-        if stays { replies::again(row.issue_id); } // its comments went with it: put the players' answers on the new card
+        if stays { replies::again(row.issue_id); evidence::again(row.issue_id); } // its comments and images went with it: put the players' on the new card
         done[2] += 1;
     }
     let (mut board, mut trouble) = (None, None);
@@ -409,6 +439,7 @@ pub async fn sync() -> R<[usize; 7]> {
         }
     }
     done[6] = pass_on_answers(&g).await?;
+    pass_on_images(&g).await?; // last: they are the biggest, and nothing should wait for them
     match trouble { Some(e) => Err(e), None => Ok(done) }
 }
 /// For the Developer menu: what is wrong, once it has lasted 5 minutes.

@@ -65,7 +65,9 @@ const server = createServer(async (req, res) => {
     if (kind === 'cdn' && /\.png$/.test(u.pathname)) { res.writeHead(200); return res.end(Buffer.from('89504e470d0a1a0a0000000d494844520000006400000064080200000000000000', 'hex')); }
     if (kind === 'cdn') { const r = await globalThis.fetch(`https://cdn.discordapp.com/${p.join('/')}`); res.writeHead(r.status); return res.end(Buffer.from(await r.arrayBuffer())); }
     if (kind === 'trello') {
-      const r = await globalThis.fetch(`https://api.trello.com/1/${p.join('/')}${u.search}`, { method: req.method, headers: { Authorization: req.headers.authorization }, body: raw.length ? raw.toString() : undefined });
+      let text = raw.length ? raw.toString() : undefined; // an uploaded file reaches the test as { name, type, data }
+      if (/multipart/.test(req.headers['content-type'] ?? '')) { const f = await new Response(raw, { headers: { 'content-type': req.headers['content-type'] } }).formData(); text = JSON.stringify(Object.fromEntries(await Promise.all([...f.entries()].map(async ([k, v]) => [k, typeof v === 'string' ? v : { name: v.name, type: v.type, data: Buffer.from(await v.arrayBuffer()).toString() }])))); }
+      const r = await globalThis.fetch(`https://api.trello.com/1/${p.join('/')}${u.search}`, { method: req.method, headers: { Authorization: req.headers.authorization }, body: text });
       return send(r.status, r.ok ? await r.json() : null);
     }
     let body = null;
@@ -115,7 +117,7 @@ function events() {
   return l;
 }
 let seq = 0;
-const question = (fn, args) => ({ id: ++seq, fn, args, ahead: Date.now() - realNow(), clock: process.env.COMPARE ? Date.now() : null, events: events(), env: Object.fromEntries(['TRELLO_KEY', 'TRELLO_TOKEN', 'TRELLO_BOARD_ID', 'TRELLO_TWO_WAY', 'TRELLO_WAIT_MS', 'TRELLO_GUILD_ID'].map((k) => [k, process.env[k] ?? null])) });
+const question = (fn, args) => ({ id: ++seq, fn, args, ahead: Date.now() - realNow(), clock: process.env.COMPARE ? Date.now() : null, events: events(), env: Object.fromEntries(['TRELLO_KEY', 'TRELLO_TOKEN', 'TRELLO_BOARD_ID', 'TRELLO_TWO_WAY', 'TRELLO_WAIT_MS', 'TRELLO_GUILD_ID', 'TRELLO_IMAGES'].map((k) => [k, process.env[k] ?? null])) });
 const answer = (a) => { log(); if (thrown) { const e = thrown; thrown = null; throw e; } if (a?.error && Object.keys(a).length === 1) throw new Error(a.error); return a; };
 const socket = connect(PORT, '127.0.0.1').on('error', () => {}); const waiting = new Map(); let buf = '';
 socket.setEncoding('utf8'); socket.on('data', (d) => { buf += d; for (let n; (n = buf.indexOf('\n')) >= 0; buf = buf.slice(n + 1)) { const r = JSON.parse(buf.slice(0, n)); waiting.get(r.id)(r.answer); waiting.delete(r.id); } });
