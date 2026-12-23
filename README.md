@@ -55,7 +55,7 @@ Copies **game bugs** to a Trello board; **install issues are never sent**. It wo
 
 **Renaming** a card renames the issue in Discord (nobody is messaged).
 
-**Replying to players:** write a comment on the card that starts with `!reply`, for example `!reply This is fixed in the next update`. Within about a minute the bot messages everyone who reported or follows the bug, shows the reply on the issue in Discord, and answers with a comment saying how many players got it. Up to 900 characters; each comment is sent once, and editing it later sends nothing. Other comments stay between developers. **Anyone who can comment on the board can do this.**
+**Replying to players** (every card explains this at the top): write a comment on the card that starts with `!reply`, for example `!reply This is fixed in the next update`. Within about a minute the bot messages everyone who reported or follows the bug, shows the reply on the issue in Discord, and answers with a comment saying how many players got it. Up to 900 characters; each comment is sent once, and editing it later sends nothing. Other comments stay between developers. **Anyone who can comment on the board can do this.**
 
 **If Trello stops working** (for example because the token was removed), the Developer menu says so after 5 minutes.
 

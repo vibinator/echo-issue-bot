@@ -64,8 +64,10 @@ function whatPlayersWrote(it, max) {
     return ['', `**${n ? `Report ${n + 1}` : 'First report'}${about ? ':' : ''}**${about ? ` ${about}` : ''}`, ...r.text.split(/\r?\n/).map((l) => `> ${l}`)];
   }).concat(shown.length && more > 0 ? ['', `…and ${more} more in Discord`] : [], shown.length ? [''] : []);
 }
+const HOW_TO_REPLY = '💬 **Message the players:** write a comment below that starts with `!reply`, for example `!reply This is fixed in the next update`. Other comments stay private to the team.';
 const cardInfo = (it, max) => [
   HEAD,
+  ...(twoWay() ? [HOW_TO_REPLY, ''] : []), // replying only works while the bot reads the board
   ...loggedBy(it),
   `Status: ${STATUSES[it.status]?.label ?? it.status}`,
   `Priority: ${PRIORITIES[it.priority]?.label ?? it.priority}`,

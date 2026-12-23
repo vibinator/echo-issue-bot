@@ -175,6 +175,9 @@ assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username
   assert.match(d(), /Report 2:\*\* 1 attachment[^\n]*\n> mine is blank since Tuesday/);
   assert.ok(!d().includes('private.example') && !d().includes('u31'), 'no links, and only the first reporter is named');
 
+  assert.match(d(), /^\*\*From the Discord issue tracker\*\*\n💬 [^\n]*`!reply`/, 'every card says how to message the players');
+  process.env.TRELLO_TWO_WAY = 'off'; await syncTrello(); assert.ok(!d().includes('!reply'), '…but not when that is switched off'); delete process.env.TRELLO_TWO_WAY; await syncTrello(); assert.ok(d().includes('!reply'));
+
   // very long: shown in part, never refused by Trello
   cardOf(it).desc = `${'n'.repeat(9000)}\n${d()}`;
   for (let k = 0; k < 12; k++) reports.add(it.id, `v${k}`, `${k} ${'long '.repeat(190)}`, null, null);
