@@ -70,7 +70,11 @@ if (!SHOT) check(await until(() => /Meaning-based matching is/.test(text()), 90_
 const box = (custom_id, value) => ({ type: 18, component: { type: 4, custom_id, value } });
 const b = await send(5, { custom_id: 'report:bug', resolved: { attachments: { 7: { id: '7', filename: 'error.png', size: readFileSync(path.join(import.meta.dirname, 'screenshot.png')).length, content_type: 'image/png', url: `${base}/error.png` } } },
   components: [box('text', 'The game stops when I open the menu in the lobby'), box('platform', 'Quest 3'), box('version', '1'), { type: 18, component: { type: 3, custom_id: 'area', values: ['Client'] } }, { type: 18, component: { type: 19, custom_id: 'files', values: ['7'] } }] }, 2);
-check(b.got.length >= 2, 'it takes a report with a screenshot', `${b.ms} ms`);
+check(b.got.length >= 2, 'it answers a report with a screenshot', `${b.ms} ms`);
+const button = (x, label) => (x && typeof x === 'object' ? (x.label === label && x.custom_id) || Object.values(x).map((v) => button(v, label)).find(Boolean) : undefined);
+const more = button(b.got.map((x) => JSON.parse(x)), 'Send my report'); if (more) await send(3, { component_type: 2, custom_id: more }, 2); // it offered a known fix first
+const reports = () => { const d = new DatabaseSync(DB, { readOnly: true }); try { return d.prepare('SELECT count(*) c FROM reports').get().c; } finally { d.close(); } };
+check(await until(() => reports() === 1, 10_000), 'the report is sent', more ? 'after a known fix was offered' : 'at once');
 const ocr = () => { const d = new DatabaseSync(DB, { readOnly: true }); try { return d.prepare('SELECT ocr_text t FROM evidence').get()?.t; } finally { d.close(); } };
 if (SHOT) { await until(() => ocr() != null || /reading is unavailable/.test(text()), 20_000); check(/INSTALL.?FAILED/i.test(ocr()), 'tesseract reads the screenshot', JSON.stringify(ocr())); }
 else { await wait(1000); check(ocr() === undefined, 'a file that is not from Discord is refused'); }

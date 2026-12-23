@@ -10,6 +10,7 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { os: ubuntu-latest, arch: x86_64 }
@@ -67,5 +68,5 @@ jobs:
       - name: docker-compose.yml downloads and starts this release
         run: |
           sed -e "s#/share/Container/echo-issue-bot/data#$PWD/data#" -e 's#exec bin/echo-issue-bot#tesseract --version 2>\&1 | head -1; DB_PATH=/app/data/issues.db bin/echo-issue-bot --check; ls -la bin data#' docker-compose.yml > try.yml
-          mkdir -p data; docker compose -f try.yml run --rm echo-issue-bot | tee out.txt
+          mkdir -p data; docker compose -f try.yml run --rm -T echo-issue-bot | tee out.txt
           grep -qx ok out.txt && test -s data/issues.db

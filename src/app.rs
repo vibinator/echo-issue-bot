@@ -1222,7 +1222,7 @@ pub fn permissions_changed(g: &str, ch: Option<&str>) {
     if ch.is_some_and(|c| !is_or_holds(c, &hub)) { return; }
     let turn = mem(|m| { let t = m.threads_due.entry(g.into()).or_default(); *t += 1; *t });
     let g = g.to_string();
-    spawn_local(async move { sleep(5000).await; if mem(|m| m.threads_due.get(&g) == Some(&turn)) { catch_up(&g, false).await; } });
+    spawn_local(async move { sleep(env_num("CATCH_UP_DELAY_MS", 5000.0) as u64).await; if mem(|m| m.threads_due.get(&g) == Some(&turn)) { catch_up(&g, false).await; } });
 }
 /// A job that fails (or crashes) is logged, and the others still run.
 async fn job(name: &str, work: impl Future<Output = ()>) { if AssertUnwindSafe(work).catch_unwind().await.is_err() { eprintln!("{name} failed."); } }

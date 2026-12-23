@@ -90,7 +90,9 @@ let o='level\\tpage_num\\tblock_num\\tpar_num\\tline_num\\tword_num\\tleft\\ttop
 export const setOcr = (r) => writeFileSync(path.join(dir, 'ocr.json'), JSON.stringify(r));
 setOcr({ text: '' });
 const exe = process.env.BOT ?? path.join(import.meta.dirname, '..', 'target', 'debug', `echo-issue-bot${process.platform === 'win32' ? '.exe' : ''}`);
-const child = spawn(exe, ['--serve'], { cwd: dir, stdio: ['ignore', 'pipe', errFile], env: { ...process.env, DISCORD_API: `${HERE}/discord`, TRELLO_API: `${HERE}/trello`, TRELLO_GAP_MS: '0', LONGEST_WAIT_MS: '100', TESSERACT: process.execPath, BOARD_DELAY_MS: '3000' } });
+// The refreshes on a timer stay out: one that happens during a click would be counted as part of its answer.
+const child = spawn(exe, ['--serve'], { cwd: dir, stdio: ['ignore', 'pipe', errFile], env: { ...process.env, DISCORD_API: `${HERE}/discord`, TRELLO_API: `${HERE}/trello`, TRELLO_GAP_MS: '0', LONGEST_WAIT_MS: '100', TESSERACT: process.execPath,
+  PANEL_DELAY_MS: '3600000', BOARD_DELAY_MS: '3600000', CATCH_UP_DELAY_MS: '3600000' } });
 const PORT = await new Promise((r, no) => { let t = ''; child.stdout.on('data', (d) => { t += d; const m = /PORT (\d+)/.exec(t); if (m) r(+m[1]); }); child.on('exit', (c) => no(new Error(`the bot stopped (${c}): ${readFileSync(errors, 'utf8')}`))); });
 let ending = false;
 child.on('exit', (c, sig) => { if (!ending) { process.stdout.write(`the bot stopped (${c ?? sig}): ${readFileSync(errors, 'utf8').slice(-3000)}\n`); process.exit(1); } });
