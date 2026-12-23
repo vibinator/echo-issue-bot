@@ -25,6 +25,7 @@ jobs:
       - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends tesseract-ocr
       - name: Build the test program and the bot
         run: |
+          mkdir -p target/test                      # two builds that both make it can remove each other's folder
           cargo build --locked --features testing --target-dir target/test & a=$!
           cargo build --locked --release & b=$!
           wait $a && wait $b
