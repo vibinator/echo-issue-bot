@@ -49,7 +49,7 @@ Copies **game bugs** to a Trello board; **install issues are never sent**. It wo
 
 **One way.** The bot checks for changes every minute and only sends what changed in Discord. Moving or editing a card on Trello doesn't change the issue in Discord, and stays as it is until that same thing changes in Discord. A card deleted on Trello is not brought back. When an issue is merged away, withdrawn or erased, its card is deleted **with any comments on it**.
 
-**What is sent:** the issue number, title, status, priority, category, number of players affected and fixed version. Reports, names, user IDs, developer notes and attachments are not. The title comes from the player's own words, so everyone who can see the board can read it. If the bot is in several servers, set `TRELLO_GUILD_ID` to the one to copy.
+**What is sent:** the issue number, title, status, priority, category, number of players affected, fixed version, and who logged it (the Discord username and user ID of whoever reported it first). Full reports, developer notes and attachments are not. Everyone who can see the board can read this, so **keep the board private**. If the bot is in several servers, set `TRELLO_GUILD_ID` to the one to copy.
 
 ## Docker (QNAP Container Station etc.)
 `docker-compose.yml` builds the image from this folder. To deploy from YAML only, use `node:24-alpine` with a `command` that downloads this repository's tarball, installs and starts it (see the project history); mount a folder on `/app/data` to keep the database. If the container can't resolve `discord.com`, add `dns: [1.1.1.1, 8.8.8.8]` or `network_mode: host`.

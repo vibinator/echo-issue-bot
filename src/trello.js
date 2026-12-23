@@ -1,7 +1,7 @@
 // Copies game bugs to a Trello board (optional; free Trello accounts work). One way: Discord -> Trello.
 // Once a minute the bugs in the database are compared with the cards made for them and only the differences are sent, so
 // merges, splits, withdrawals and erased data are all covered without a hook in every button. Install issues are never sent.
-import { issues, settings, trelloCards } from './db.js';
+import { issues, prefs, reports, settings, trelloCards } from './db.js';
 import { PRIORITIES, STATUSES } from './render.js';
 
 const API = 'https://api.trello.com/1';
@@ -24,12 +24,33 @@ const areaFor = (category) => AREAS[category] ?? 'Client';
 const sectionOf = (name) => /^\W*(backend|client|server|website)s? bugs\W*$/i.exec(name)?.[1].toLowerCase() ?? null;
 const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
-// ---------- what a card says (never report text, names, user ids, developer notes or attachments) ----------
+// ---------- who logged it: whoever sent the first report ----------
+const loggerOf = (it) => { const id = reports.earliest(it.id)?.user_id; return id && id !== '0' ? id : null; }; // '0' = erased at their request
+function loggedBy(it) {
+  const id = loggerOf(it);
+  const name = id && prefs.username(id)?.replaceAll('`', '');
+  return id ? [`Logged by: ${name ? `\`${name}\` (Discord ID ${id})` : `Discord ID ${id}`}`] : [];
+}
+let lookUpUsername = async () => null; // set by startTrello
+export const setTrelloLookup = (fn) => { lookUpUsername = fn; };
+const lookedUp = new Map(); // user id -> when; one that can't be found is tried again after an hour, and the card shows the ID until then
+async function learnUsernames(list) {
+  for (const it of list) {
+    const id = loggerOf(it);
+    if (!id || prefs.username(id) || Date.now() - (lookedUp.get(id) ?? 0) < 3600_000) continue;
+    lookedUp.set(id, Date.now());
+    const name = await lookUpUsername(id).catch(() => null);
+    if (name && loggerOf(it) === id) prefs.setUsername(id, name); // checked again: they may have erased their data meanwhile
+  }
+}
+
+// ---------- what a card says (never the full report, developer notes or attachments) ----------
 const HEAD = '**From the Discord issue tracker**';
 const refOf = (it) => `ref ${it.guild_id}-${it.id}-${it.created_at}`; // finds the card again if the bot stopped before saving its id
 const cardName = (it) => `#${it.id} ${it.title.replace(/\s+/g, ' ').trim()}`;
 const cardInfo = (it) => [
   HEAD,
+  ...loggedBy(it),
   `Status: ${STATUSES[it.status]?.label ?? it.status}`,
   `Priority: ${PRIORITIES[it.priority]?.label ?? it.priority}`,
   `Category: ${it.category}`,
@@ -155,6 +176,7 @@ export async function syncTrello() {
       done.deleted++;
     }
     const rows = new Map(trelloCards.forGuild(guild).map((r) => [r.issue_id, r]));
+    await learnUsernames([...bugs.values()].filter((it) => (rows.has(it.id) ? rows.get(it.id).card_id : OPEN.includes(it.status))));
     // Old closed bugs are not dug up: a card is only started for a bug that is still open. Oldest first, so they read in order.
     const todo = [...bugs.values()].sort((a, b) => a.id - b.id).filter((it) => {
       const row = rows.get(it.id);
@@ -178,8 +200,9 @@ export async function syncTrello() {
 
 let lastError = '';
 /** Check once a minute. A problem is logged once, not every minute, and never affects the Discord side. */
-export function startTrello() {
+export function startTrello(client) {
   if (!trelloEnabled()) return;
+  setTrelloLookup(async (id) => (await client.users.fetch(id)).username);
   const run = async () => {
     try {
       const r = await syncTrello();

@@ -3,9 +3,9 @@ process.env.EMBEDDINGS = 'off';
 process.env.DB_PATH = ':memory:';
 for (const k of Object.keys(process.env)) if (k.startsWith('TRELLO_') || k === 'GUILD_ID') delete process.env[k];
 const assert = (await import('node:assert/strict')).default;
-const { db, issues, reports, settings } = await import('./db.js');
+const { db, issues, prefs, reports, settings } = await import('./db.js');
 const { eraseUser, fileReport, mergeIssues } = await import('./service.js');
-const { mergeInfo, setTrelloGap, syncTrello, trelloEnabled } = await import('./trello.js');
+const { mergeInfo, setTrelloGap, setTrelloLookup, syncTrello, trelloEnabled } = await import('./trello.js');
 setTrelloGap(0);
 
 const board = {
@@ -57,11 +57,23 @@ assert.equal(cardOf(old), undefined, 'bugs closed before it was turned on are no
 assert.deepEqual(inBugs(), ['━━ BACKEND', '━━ CLIENT', `#${mic.id} My`, '━━ SERVER', `#${lag.id} Huge`, '━━ WEBSITE'], 'cards sit in their section');
 assert.deepEqual(cardOf(mic).idLabels, ['B-Client']); assert.deepEqual(cardOf(lag).idLabels, ['B-Servers']);
 const sent = JSON.stringify(calls);
-for (const secret of ['Zanzibar', 'u-private', 'unknown sources']) assert.ok(!sent.includes(secret), `${secret} is not sent`);
+for (const secret of ['Zanzibar', 'u3', 'unknown sources']) assert.ok(!sent.includes(secret), `${secret} is not sent`);
 
 calls = [];
 await syncTrello();
 assert.equal(calls.length, 0, 'nothing changed: Trello is not contacted');
+
+// who logged it: the first reporter's username and ID (only the ID until the username is known)
+assert.match(cardOf(mic).desc, /^Logged by: Discord ID u-private$/m);
+prefs.setUsername('u-private', 'mic_player'); await syncTrello();
+assert.match(cardOf(mic).desc, /^Logged by: `mic_player` \(Discord ID u-private\)$/m, 'cards that already exist get it too');
+let asked = 0;
+setTrelloLookup(async (id) => { asked++; if (id === 'u-lost') throw new Error('Unknown User'); return `name_${id}`; });
+const found = file('u-new', 'Launch pad boost throws me out of the map'); const lost = file('u-lost', 'Emote wheel opens by itself while I hold the grip');
+await syncTrello(); await syncTrello();
+assert.match(cardOf(found).desc, /`name_u-new` \(Discord ID u-new\)/); assert.match(cardOf(lost).desc, /by: Discord ID u-lost/);
+assert.equal(asked, 2, 'each person is looked up once, not every minute');
+for (const it of [found, lost]) { issues.setStatus(it.id, 'wont_fix', 'dev'); } await syncTrello();
 
 // what developers do on Trello is kept
 Object.assign(cardOf(mic), { idList: 'L-To Do - Client', idLabels: ['B-Backend'], desc: `Dev notes above\n${cardOf(mic).desc}\nand below` });
@@ -97,6 +109,7 @@ const gone = file('u-erase', 'Cosmetic decal skin vanishes from my locker'); iss
 const before = cardOf(gone).id;
 await eraseUser({ channels: { fetch: async () => { throw new Error('none'); } } }, g, 'u-erase'); await syncTrello();
 assert.notEqual(cardOf(gone).id, before); assert.ok(!board.cards.some((c) => c.id === before)); assert.match(cardOf(gone).name, /Details removed/);
+assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username('u-erase'), null, 'and nobody is named any more');
 
 // a renamed list is reported by name
 board.lists.find((l) => l.name === 'Discord Logged Bugs').name = 'Problems';
