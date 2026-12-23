@@ -57,25 +57,25 @@ assert.equal(cardOf(old), undefined, 'bugs closed before it was turned on are no
 assert.deepEqual(inBugs(), ['━━ BACKEND', '━━ CLIENT', `#${mic.id} My`, '━━ SERVER', `#${lag.id} Huge`, '━━ WEBSITE'], 'cards sit in their section');
 assert.deepEqual(cardOf(mic).idLabels, ['B-Client']); assert.deepEqual(cardOf(lag).idLabels, ['B-Servers']);
 const sent = JSON.stringify(calls);
-for (const secret of ['Zanzibar', 'u3', 'unknown sources']) assert.ok(!sent.includes(secret), `${secret} is not sent`);
+for (const secret of ['Zanzibar', 'u-private', 'unknown sources']) assert.ok(!sent.includes(secret), `${secret} is not sent`);
 
 calls = [];
 await syncTrello();
 assert.equal(calls.length, 0, 'nothing changed: Trello is not contacted');
 
-// who logged it: the first reporter's username and ID (only the ID until the username is known)
-assert.match(cardOf(mic).desc, /^Logged by: Discord ID u-private$/m);
+// who logged it: the first reporter's username, never their ID
+assert.ok(!cardOf(mic).desc.includes('Logged by'), 'nothing until the username is known');
 prefs.setUsername('u-private', 'mic_player'); await syncTrello();
-assert.match(cardOf(mic).desc, /^Logged by: `mic_player` \(Discord ID u-private\)$/m, 'cards that already exist get it too');
+assert.match(cardOf(mic).desc, /^Logged by: `mic_player`$/m, 'cards that already exist get it too');
 let asked = 0;
 setTrelloLookup(async (id) => { asked++; if (id === 'u-lost') throw new Error('Unknown User'); return `name_${id}`; });
 const found = file('u-new', 'Launch pad boost throws me out of the map'); const lost = file('u-lost', 'Emote wheel opens by itself while I hold the grip');
 await syncTrello(); await syncTrello();
-assert.match(cardOf(found).desc, /`name_u-new` \(Discord ID u-new\)/); assert.match(cardOf(lost).desc, /by: Discord ID u-lost/);
+assert.match(cardOf(found).desc, /^Logged by: `name_u-new`$/m); assert.ok(!/Logged by|u-lost/.test(cardOf(lost).desc));
 assert.equal(asked, 2, 'each person is looked up once, not every minute');
 { const real = Date.now; Date.now = () => real() + 301_000; setTrelloLookup(async (id) => `name_${id}`); await syncTrello(); Date.now = real; }
-assert.match(cardOf(lost).desc, /`name_u-lost` \(Discord ID u-lost\)/, 'a failed lookup is tried again and filled in');
-assert.match(cardOf(mic).desc, /`name_u-private` \(Discord ID u-private\)/, 'a changed username is updated on the card');
+assert.match(cardOf(lost).desc, /^Logged by: `name_u-lost`$/m, 'a failed lookup is tried again and filled in');
+assert.match(cardOf(mic).desc, /^Logged by: `name_u-private`$/m, 'a changed username is updated on the card');
 for (const it of [found, lost]) { issues.setStatus(it.id, 'wont_fix', 'dev'); } await syncTrello();
 
 // what developers do on Trello is kept
