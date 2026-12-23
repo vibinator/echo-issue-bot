@@ -1,3 +1,4 @@
-node_modules
+/target
+/data
 .env
-data
+node_modules

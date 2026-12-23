@@ -1,0 +1,32 @@
+[package]
+name = "echo-issue-bot"
+version = "2.0.0"
+edition = "2024"
+description = "Discord bot that collects Echo VR player problems, groups similar ones, and keeps a Trello board in step."
+publish = false
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "signal", "fs", "process", "io-util", "io-std"] }
+twilight-gateway = { version = "0.18", default-features = false, features = ["rustls-webpki-roots", "zlib"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "webpki-roots", "gzip", "json", "multipart", "http2"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+regex = "1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+sha1 = "0.10"
+sha2 = "0.10"
+url = "2"
+webpki-roots = "1"
+unicode-normalization = "0.1"
+
+[features]
+# Only for tests/: lets the test program call functions directly and set the clock.
+testing = ["tokio/net"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "unwind"

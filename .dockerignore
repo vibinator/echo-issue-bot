@@ -1,6 +1,6 @@
-node_modules
+target
 data
+node_modules
 .env
 .git
-*.md
-src/test.js
+src/*.js

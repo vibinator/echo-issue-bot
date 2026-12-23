@@ -1,24 +1,37 @@
 services:
   echo-issue-bot:
-    build: .
-    image: echo-issue-bot:latest
+    image: debian:bookworm-slim
     container_name: echo-issue-bot
     restart: unless-stopped
-    environment:
-      # --- edit these ---
-      # Keep this file out of git/screenshots once the token is in it – or move the token to a .env file next to it and use `env_file: .env` instead.
-      DISCORD_TOKEN: "paste-your-bot-token-here"
-      GUILD_ID: ""                                   # optional: your server ID (instant slash-command registration)
-      AUTO_UPDATE: "on"                              # install new versions from GitHub automatically (checks every 10 min, then restarts)
-      # Optional: copy game bugs (never install issues) to a Trello board. See "Trello" in README.md.
-      # TRELLO_KEY: ""
-      # TRELLO_TOKEN: ""                             # secret, like the bot token
-      # TRELLO_BOARD_ID: ""                          # the code in the board's address: trello.com/b/<this>/...
+    stop_grace_period: 15s
+    working_dir: /app
+    network_mode: host                                   # uses the NAS's own network and DNS
     volumes:
-      - echo-issue-data:/app/data                    # database + daily backups survive updates
-      # To see the files in File Station instead, use a folder (and uncomment `user` below):
-      # - /share/Container/echo-issue-bot/data:/app/data
-    # user: "0:0"
-
-volumes:
-  echo-issue-data:
+      - /share/Container/echo-issue-bot/data:/app/data   # = /Container/echo-issue-bot/data in File Station
+    environment:
+      DISCORD_TOKEN: "paste-your-bot-token-here"
+      GUILD_ID: ""                                       # your server ID
+      AUTO_UPDATE: "on"                                  # installs new releases by itself
+      # Optional: copy game bugs to a Trello board. See "Trello" in README.md.
+      TRELLO_KEY: ""
+      TRELLO_TOKEN: ""
+      TRELLO_BOARD_ID: ""
+    # The first start installs the screenshot reader, downloads the bot and checks it. Later starts only start it.
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        if [ ! -x bin/echo-issue-bot ]; then
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates curl tesseract-ocr
+          f=echo-issue-bot-$$(uname -m)
+          mkdir -p bin
+          cd bin
+          for x in $$f $$f.sha256; do curl -fsSLO --retry 5 https://github.com/vibinator/echo-issue-bot/releases/latest/download/$$x; done
+          sha256sum -c $$f.sha256
+          chmod +x $$f
+          mv $$f echo-issue-bot
+          cd ..
+        fi
+        exec bin/echo-issue-bot
