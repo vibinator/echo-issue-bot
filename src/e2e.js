@@ -363,6 +363,19 @@ console.log('8. developer workflow');
   check(!sim.dms.some((d) => d.to === 'bob'), 'bob left that issue, so he is not messaged');
   check(db.issues.get(aliceIssueId).handled_by === 'dev', 'the card records who changed the status');
 
+  // the same change made by moving the card on Trello: same messages and history, with no Discord user named
+  {
+    const startedAs = db.issues.get(aliceIssueId).status; const repliedAt = db.issues.get(aliceIssueId).dev_replied_at;
+    await new Promise((res) => setTimeout(res, 5)); sim.dms.length = 0;
+    await ui.applyTrelloStatus(db.issues.get(aliceIssueId), 'fixed'); await ui.threadWorkDone(); await new Promise((res) => setTimeout(res, 20));
+    const now = db.issues.get(aliceIssueId);
+    check(now.status === 'fixed' && now.fixed_at, 'a card moved to Done on Trello closes the issue');
+    check(sim.dms.some((d) => d.to === 'alice' && /now fixed/.test(d.content)), '…the reporter is messaged');
+    check(now.handled_by === 'dev' && now.dev_replied_at > repliedAt, '…it counts as a developer reply, and nobody is wrongly named');
+    check(/Fixed.*\(on Trello\)/.test(db.events.forIssue(aliceIssueId, 1)[0].detail) && !db.events.forIssue(aliceIssueId, 1)[0].actor_id, '…and the history says it came from Trello');
+    await ui.applyTrelloStatus(now, startedAs); await ui.threadWorkDone(); await new Promise((res) => setTimeout(res, 20));
+  }
+
   // DM opt-out respected
   db.prefs.setDmOff('alice', true); sim.dms.length = 0;
   await choose(dev, cardScreen(), `status:${aliceIssueId}`, ['seen']);
