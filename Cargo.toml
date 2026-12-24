@@ -1,6 +1,6 @@
 [package]
 name = "echo-issue-bot"
-version = "2.1.0"
+version = "2.1.1"
 edition = "2024"
 description = "Discord bot that collects Echo VR player problems, groups similar ones, and keeps a Trello board in step."
 publish = false

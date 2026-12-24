@@ -12,7 +12,8 @@ use std::collections::{HashMap, HashSet};
 
 // ---------- who may do what ----------
 pub fn is_dev(i: &Click) -> bool { i.manages_server() || i.has_role(&settings::of(&i.guild).dev_role_id.unwrap_or_default()) }
-pub fn reporter_role(g: &str) -> Option<String> { settings::of(g).reporter_role_id.or(env("REPORTER_ROLE_ID")) }
+/// `@everyone` (its id is the server's id) restricts nobody: Discord leaves it out of a member's list of role ids.
+pub fn reporter_role(g: &str) -> Option<String> { settings::of(g).reporter_role_id.or(env("REPORTER_ROLE_ID")).filter(|r| r != g) }
 pub fn article_role(g: &str) -> Option<String> { settings::of(g).article_role_id.or(env("ARTICLE_ROLE_ID")) }
 pub fn can_report(i: &Click) -> bool { reporter_role(&i.guild).is_none_or(|r| i.has_role(&r)) || is_dev(i) }
 pub fn can_edit_articles(i: &Click) -> bool { is_dev(i) || i.has_role(&article_role(&i.guild).unwrap_or_default()) }

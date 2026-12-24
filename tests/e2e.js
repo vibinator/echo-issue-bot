@@ -149,6 +149,15 @@ console.log('2. access control on the panel');
   let r = await press(outsider, panelScreen, 'report');
   check(has(r.out.payload, /limited to members with the/), 'someone without the reporter role is told why they cannot report');
   check(!r.out.modal && buttonsOf(r.out.payload).length === 0, '…and is not offered the report buttons');
+  // @everyone chosen as the reporter role (its id is the server's id) lets everyone report
+  const reporterRole = (id) => run(interaction({ kind: 'command', commandName: 'setup', who: admin, channel: digestCh,
+    options: { issues_channel: panelCh, dev_role: { id: ROLE.dev }, reporter_role: { id } } }), '/setup');
+  await reporterRole('G');
+  { const m = panelCh.sent.at(-1); panelScreen = { payload: plain(m.payload), ephemeral: false, id: m.id }; }
+  r = await press(outsider, panelScreen, 'report');
+  check(!has(r.out.payload ?? {}, /limited to members/), '@everyone as the reporter role restricts nobody');
+  await reporterRole(ROLE.users);
+  { const m = panelCh.sent.at(-1); panelScreen = { payload: plain(m.payload), ephemeral: false, id: m.id }; }
   r = await press(outsider, panelScreen, 'browse');
   check(has(r.out.payload, /issues|No issues match/), 'but they can still browse');
   r = await press(outsider, panelScreen, 'dev:menu');
