@@ -153,8 +153,38 @@ assert.ok(!cardOf(gone).desc.includes('Logged by')); assert.equal(prefs.username
   issues.setStatus(it.id, 'new', null); await both();
   assert.equal(cardOf(it).idList, 'L-Discord Logged Bugs'); assert.equal(cardOf(it).dueComplete, false); await both(); assert.equal(moves.length, 4, 'reopened in Discord stays reopened');
 
-  // archiving, or a move put back in time, changes nothing
-  cardOf(it).closed = true; await both(); assert.equal(status(it), 'new'); cardOf(it).closed = false;
+  // archiving the card of an open bug marks it Fixed; the card stays in the archive until the bug is reopened
+  setTrelloWait(60_000);
+  cardOf(it).closed = true; await both(); assert.equal(status(it), 'new', 'not straight away');
+  cardOf(it).closed = false; await both(); setTrelloWait(0); await both(); assert.equal(status(it), 'new', 'taken back out in time: nothing happened');
+  cardOf(it).closed = true; await both();
+  assert.equal(status(it), 'fixed', 'archiving closes it'); assert.equal(moves.at(-1), `#${it.id} fixed`); assert.equal(moves.length, 5);
+  assert.ok(cardOf(it).closed && cardOf(it).idList === 'L-Discord Logged Bugs', 'the card stays in the archive: it is not taken out and put in Done');
+  await both(); await both(); assert.ok(cardOf(it).closed && status(it) === 'fixed' && moves.length === 5, 'and nothing more happens to it');
+  issues.setStatus(it.id, 'new', null); await both(); await both();
+  assert.ok(!cardOf(it).closed && cardOf(it).idList === 'L-Discord Logged Bugs', 'reopened in Discord: it comes back out of the archive into the bugs list');
+  assert.ok(status(it) === 'new' && moves.length === 5, 'and coming back does not close it again');
+  // brought back by hand: the list it lands in counts, like a move
+  cardOf(it).closed = true; await both(); assert.equal(status(it), 'fixed'); assert.equal(moves.length, 6);
+  cardOf(it).closed = false; await both(); assert.equal(status(it), 'new', 'sent back to the bugs list by a person: reopened'); assert.equal(moves.length, 7);
+  // archived from Doing: reopening it in Discord takes it to the bugs list
+  move(it, 'Doing'); await both(); assert.equal(status(it), 'in_progress');
+  cardOf(it).closed = true; await both(); assert.equal(status(it), 'fixed'); assert.ok(cardOf(it).closed && cardOf(it).idList === 'L-Doing');
+  issues.setStatus(it.id, 'new', null); await both(); assert.ok(!cardOf(it).closed && cardOf(it).idList === 'L-Discord Logged Bugs'); await both();
+  assert.equal(moves.length, 9);
+  // a Done card that is put away stays Fixed and stays away; the bot's own archiving (Won't fix) is not a person's
+  move(it, 'Done'); await both(); assert.equal(status(it), 'fixed'); cardOf(it).closed = true; await both(); await both();
+  assert.ok(status(it) === 'fixed' && cardOf(it).closed && moves.length === 10);
+  cardOf(it).closed = false; await both(); assert.ok(status(it) === 'fixed' && moves.length === 10, 'sent back to Done: still Fixed');
+  issues.setStatus(it.id, 'wont_fix', 'dev'); await both(); await both(); assert.ok(cardOf(it).closed && status(it) === 'wont_fix' && moves.length === 10);
+  issues.setStatus(it.id, 'new', null); await both(); await both(); assert.ok(!cardOf(it).closed && status(it) === 'new' && moves.length === 10);
+  // a card that was archived before the bot ever looked (an update, or a card it lost track of) closes nothing
+  cardOf(it).closed = true; db.prepare('UPDATE trello_cards SET archived = NULL WHERE issue_id = ?').run(it.id); await both(); await both();
+  assert.ok(status(it) === 'new' && moves.length === 10, 'archived before the update: left as it is');
+  cardOf(it).closed = false; await both(); cardOf(it).closed = true; await both(); assert.equal(status(it), 'fixed', 'archived again after it: counts');
+  issues.setStatus(it.id, 'new', null); await both(); await both(); assert.equal(moves.length, 11);
+
+  // a move put back in time changes nothing
   setTrelloWait(60_000);
   move(it, 'Done'); await both(); assert.equal(status(it), 'new', 'not straight away');
   move(it, 'Discord Logged Bugs'); await both(); setTrelloWait(0); await both(); assert.equal(status(it), 'new', 'put back in time: nothing happened');

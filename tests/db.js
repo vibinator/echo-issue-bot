@@ -167,6 +167,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS trello_cards (
 
 addColumn('trello_cards', 'list_id', 'TEXT');   // where the card was, and whether it was ticked, when the bot last looked:
 addColumn('trello_cards', 'ticked', 'INTEGER NOT NULL DEFAULT 0'); // anything different now was done by a person on Trello
+addColumn('trello_cards', 'archived', 'INTEGER'); // whether it was in the archive then (NULL = not looked yet)
 
 // The "Seen" status was removed: those issues are New again. Their cards' remembered status changes too, so no card is moved for it.
 export const wasSeen = db.prepare("SELECT id FROM issues WHERE status = 'seen'").all().map((r) => r.id);

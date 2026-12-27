@@ -1,6 +1,6 @@
 //! Keeps game bugs and a Trello board in step (optional; free Trello accounts work).
-//! Discord -> Trello: everything about a bug. Trello -> Discord: its status (a person moves or ticks the card), its title (a person renames
-//! it) and replies to players (a comment that starts with !reply). Once a minute the bugs are compared with their cards and only the
+//! Discord -> Trello: everything about a bug. Trello -> Discord: its status (a person moves, ticks or archives the card), its title (a person
+//! renames it) and replies to players (a comment that starts with !reply). Once a minute the bugs are compared with their cards and only the
 //! differences are sent. Install issues are never sent.
 use crate::db::{Card, Issue, Reply, Report, cards, evidence, events, issues, prefs, replies, reports, settings};
 use crate::net::HTTP;
@@ -185,6 +185,7 @@ async fn create_card(b: &mut Board, it: &Issue) -> R {
     cards::save(it, st(&card, "id"), Some((&name, &info)));
     cards::told(it.id, &names_on(it));
     cards::saw(it.id, card["idList"].as_str().unwrap_or(&list), false);
+    cards::archived(it.id, false);
     b.remember(card);
     Ok(())
 }
@@ -209,7 +210,9 @@ async fn update_card(b: &mut Board, it: &Issue, row: &Card) -> R {
     let list = p.get("idList").unwrap_or(&card["idList"]).as_str().unwrap_or_default().to_string();
     let ticked = p.get("dueComplete").unwrap_or(&card["dueComplete"]) == true;
     let wrote = p.contains_key("desc");
+    let away = p.get("closed").and_then(Value::as_bool);
     if !p.is_empty() { let c = call(Method::PUT, &format!("/cards/{}", row.card_id), Some(Value::Object(p))).await?; b.remember(c); }
+    if let Some(away) = away { cards::archived(it.id, away); } // the bot's own doing, not a person's
     if wrote { cards::told(it.id, &names_on(it)); }
     cards::save(it, &row.card_id, Some((&name, &info)));
     if moving { cards::saw(it.id, &list, ticked); }
@@ -236,12 +239,14 @@ async fn delete_card(row: &Card) -> R {
 /// The status a person asked for by moving or ticking a card.
 fn asked_for(b: &Board, row: &Card, card: &Value, it: &Issue) -> Option<&'static str> {
     if card["dueComplete"] == true && !row.ticked { return Some("fixed").filter(|_| it.status != "fixed"); }
-    if row.list_id.as_deref() == card["idList"].as_str() { return None; }
+    if row.list_id.as_deref() == card["idList"].as_str() && row.archived != Some(true) { return None; } // brought back out of the archive: as if it was put in the list it is in now
     let list = b.list_name(st(card, "idList"));
     if list_for(&it.status).is_some_and(|l| same(&l, list)) { return None; } // where its status belongs anyway
     ["fixed", "in_progress", "new"].into_iter().find(|x| list_for(x).is_some_and(|l| same(&l, list))) // other lists mean nothing here
 }
-/// Pass on what people did on the board. A move only counts once the card has stayed put for almost 2 minutes, because it can message players.
+/// Pass on what people did on the board. It only counts once the card has stayed as it is for almost 2 minutes, because it can message players.
+/// Archiving the card of an open bug marks it Fixed, and the card stays in the archive until the bug is reopened. That is never the bot's
+/// own archiving, which is of closed bugs, and not a card that was archived before the bot first looked (`archived` is None).
 async fn read_moves(b: &Board, guild: &str, ok: &mut bool) -> usize {
     let wait = env_num("TRELLO_WAIT_MS", 115_000.0) as i64;
     let mut n = 0;
@@ -249,18 +254,29 @@ async fn read_moves(b: &Board, guild: &str, ok: &mut bool) -> usize {
         let forget = || M.with_borrow_mut(|m| { m.waiting.remove(&row.issue_id); });
         let (Some(it), Some(card)) = (issues::get(row.issue_id), b.card(&row.card_id)) else { forget(); continue };
         // Changed in Discord as well since the last check: Discord wins, and update_card puts the card where it belongs.
-        if card["closed"] == true || row.status.as_ref().is_none_or(|x| list_for(x) != list_for(&it.status)) { forget(); continue; }
-        let (list, ticked) = (st(card, "idList"), card["dueComplete"] == true);
-        let Some(status) = row.list_id.as_ref().and_then(|_| asked_for(b, &row, card, &it)) else {
+        if row.status.as_ref().is_none_or(|x| list_for(x) != list_for(&it.status)) { forget(); continue; }
+        let (list, ticked, away) = (st(card, "idList"), card["dueComplete"] == true, card["closed"] == true);
+        let asked = if away { (row.archived == Some(false) && is_open(&it.status)).then_some("fixed") } else { row.list_id.as_ref().and_then(|_| asked_for(b, &row, card, &it)) };
+        let Some(status) = asked else {
             forget();
-            if row.list_id.as_deref() != Some(list) || ticked != row.ticked { cards::saw(it.id, list, ticked); }
+            if !away && (row.list_id.as_deref() != Some(list) || ticked != row.ticked) { cards::saw(it.id, list, ticked); }
+            if row.archived != Some(away) { cards::archived(it.id, away); }
             continue;
         };
-        let key = format!("{status} {list}");
+        let key = format!("{status} {list} {away}");
         let since = M.with_borrow_mut(|m| { let w = m.waiting.entry(it.id).or_insert((key.clone(), now())); if w.0 != key { *w = (key, now()); } w.1 });
         if now() - since < wait { continue; }
         forget();
-        match crate::app::trello_status(&it, status).await { Ok(()) => { n += 1; cards::saw(it.id, list, ticked); } Err(e) => { *ok = false; eprintln!("Trello: could not change the status of issue #{}: {e}", it.id); } }
+        match crate::app::trello_status(&it, status).await {
+            Ok(()) => {
+                n += 1;
+                cards::saw(it.id, list, ticked);
+                cards::archived(it.id, away);
+                // The card stays where the person put it: as far as update_card knows this status was sent already, so it is not taken out and moved to Done.
+                if away && let Some(new) = issues::get(it.id) { cards::status(it.id, &new.status); }
+            }
+            Err(e) => { *ok = false; eprintln!("Trello: could not change the status of issue #{}: {e}", it.id); }
+        }
     }
     n
 }

@@ -1488,6 +1488,11 @@
    "trello_cards",
    "ticked",
    "INTEGER NOT NULL DEFAULT 0"
+  ],
+  [
+   "trello_cards",
+   "archived",
+   "INTEGER"
   ]
  ]
 }

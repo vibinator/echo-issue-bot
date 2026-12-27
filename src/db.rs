@@ -104,7 +104,7 @@ rows! {
     Reply { id: i64, issue_id: i64, user_id: S, kind: S, text: S, created_at: i64 }
     Settings { guild_id: S, channel_id: O<S>, dev_role_id: O<S>, dev_channel_id: O<S>, threshold: f64, stale_days: i64, cooldown_sec: i64, last_digest: O<i64>, reporter_role_id: O<S>,
         board_channel_id: O<S>, board_message_id: O<S>, retention_days: i64, article_role_id: O<S>, panel_channel_id: O<S>, panel_message_id: O<S>, auto_merge: i64, last_nudge: O<i64>, seeded_articles: O<S>, trello_since: O<i64> }
-    Card { issue_id: i64, card_id: S, name: O<S>, info: O<S>, status: O<S>, replace_card: bool, list_id: O<S>, ticked: bool }
+    Card { issue_id: i64, card_id: S, name: O<S>, info: O<S>, status: O<S>, replace_card: bool, list_id: O<S>, ticked: bool, archived: O<bool> }
     Stat { article_id: S, shown: i64, helped: i64, denied: i64, filed: i64 }
 }
 pub type Issue = IssueRow;
@@ -228,6 +228,10 @@ pub mod cards {
             params![it.id, it.guild_id, card, sent.map(|s| s.0), sent.map(|s| s.1), sent.map(|_| &it.status)]);
     }
     pub fn saw(issue: i64, list: &str, ticked: bool) { run("UPDATE trello_cards SET list_id = ?, ticked = ? WHERE issue_id = ?", params![list, ticked, issue]); }
+    /// Whether the card was in the archive when the bot last looked (NULL: not looked yet).
+    pub fn archived(issue: i64, away: bool) { run("UPDATE trello_cards SET archived = ? WHERE issue_id = ?", params![away, issue]); }
+    /// The status the card stands for, when nothing has to be sent for it.
+    pub fn status(issue: i64, status: &str) { run("UPDATE trello_cards SET status = ? WHERE issue_id = ?", params![status, issue]); }
     /// Delete the card and start a new one: Trello keeps old titles in a card's history, so erased text needs a fresh card.
     pub fn replace(issue: i64) { run("UPDATE trello_cards SET replace_card = 1 WHERE issue_id = ? AND card_id != ''", [issue]); }
     pub fn forget(issue: i64) { run("DELETE FROM trello_cards WHERE issue_id = ?", [issue]); run("DELETE FROM trello_told WHERE issue_id = ?", [issue]); }
